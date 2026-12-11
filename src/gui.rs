@@ -1,3 +1,4 @@
+mod releases;
 use super::*;
 use eframe::egui::{self, Button, Color32 as C, Frame, Panel, RichText as R, ScrollArea, Ui};
 use policy::{Body, Method, Policy, Workflow};
@@ -27,6 +28,7 @@ struct Editor {
     save: bool,
     check_tests: bool,
     review: bool,
+    dashboard: releases::Dashboard,
     output: String,
     notice: String,
     pending: Option<Receiver<String>>,
@@ -37,10 +39,12 @@ struct App {
     policy: Policy,
     editor: Editor,
 }
-pub fn open(path: PathBuf, original: String, r: Rules) -> Result<Value> {
+pub fn open(path: PathBuf, original: String, r: Rules, releases: bool) -> Result<Value> {
     let editor = Editor {
+        page: if releases { 3 } else { 0 },
         scopes: r.policy.commit.scopes.join(", "),
         review: true,
+        dashboard: releases::Dashboard::new(&r.policy),
         check_tests: true,
         ..Default::default()
     };
@@ -113,7 +117,7 @@ impl Editor {
         self.pending = Some(rx);
         self.output = "Working…".into();
         std::thread::spawn(move || {
-            let _ = tx.send(job().unwrap_or_else(|e| format!("{e:#}")));
+            let _ = tx.send(job().unwrap_or_else(|e| format!("Error: {e:#}")));
             ctx.request_repaint();
         });
     }
@@ -552,25 +556,6 @@ impl eframe::App for App {
 }
 
 impl Editor {
-    fn release(&mut self, ui: &mut Ui, p: &mut Policy) {
-        field(ui, "Initial version", &mut p.release.initial);
-        field(ui, "Tag pattern", &mut p.release.tag_format);
-        ui.checkbox(&mut p.release.changelog, "Include changes in tag notes");
-        ui.label("Preview uses the current draft and local Git history. No tag will be created.");
-        if ui
-            .add_enabled(self.pending.is_none(), primary("Preview release"))
-            .clicked()
-        {
-            let yaml = serde_yaml::to_string(p).unwrap();
-            self.run(ui.ctx().clone(), move || {
-                Ok(serde_json::to_string_pretty(&preview(
-                    &validate(&yaml)?,
-                    None,
-                )?)?)
-            });
-        }
-        ui.monospace(&self.output);
-    }
     fn guide(&mut self, ui: &mut Ui, p: &Policy) {
         ui.label(
             "Generate instructions for AGENTS.md. These options apply to the copied text only.",
@@ -591,6 +576,7 @@ impl Editor {
         if p.workflow.is_some() {
             guide += "Check `versioner route --json` before opening a PR.\n";
         }
+        guide += "Use `versioner readiness --json` to review the next release. Obtain approval for the exact tag and commit before preparation. Run `versioner readiness --current --json` on main before tagging.\n";
         if self.check_tests {
             guide += "Run the repository test suite before release.\n";
         }

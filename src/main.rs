@@ -26,7 +26,11 @@ struct Cli {
 #[derive(Subcommand)]
 enum Action {
     /// Open the desktop policy editor
-    Gui,
+    Gui {
+        /// Open the release dashboard directly
+        #[arg(long)]
+        releases: bool,
+    },
     /// Write the starter policy, excluding existing history
     Init {
         #[arg(long)]
@@ -262,7 +266,7 @@ fn run(action: Action) -> Result<Value> {
     }
     let r = Rules::parse(&yaml)?;
     match action {
-        Action::Gui => gui::open(path, yaml, r),
+        Action::Gui { releases } => gui::open(path, yaml, r, releases),
         Action::Configure | Action::Init { .. } => unreachable!(),
         Action::Ticket(t) => t.run(),
         Action::Route {
