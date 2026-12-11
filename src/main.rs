@@ -1,4 +1,5 @@
 mod policy;
+mod workflow;
 use anyhow::{Context, Result, ensure};
 use clap::{Parser, Subcommand};
 use policy::{Bump, Rules, stable};
@@ -21,7 +22,23 @@ struct Cli {
 #[derive(Subcommand)]
 enum Action {
     /// Write the starter policy, excluding existing history
-    Init,
+    Init {
+        #[arg(long)]
+        guided: bool,
+    },
+    /// Draft an issue interactively or from flags. Only --create submits
+    Ticket(workflow::Ticket),
+    /// Show or validate the allowed pull request route
+    Route {
+        #[arg(long)]
+        source: Option<String>,
+        #[arg(long)]
+        base: Option<String>,
+        #[arg(long)]
+        method: Option<policy::Method>,
+    },
+    /// Preview and optionally save workflow settings
+    Configure,
     /// Show effective rules
     Policy,
     /// Validate a message from stdin or a file
@@ -65,11 +82,11 @@ fn git(args: &[&str]) -> Result<String> {
 fn current() -> Result<String> {
     git(&["symbolic-ref", "--short", "HEAD"])
 }
-fn check_branch(r: &Rules, name: &str) -> Result<()> {
+fn check_branch(r: &Rules, name: &str) -> Result<Value> {
     r.check_branch(name)?;
     git(&["check-ref-format", &format!("refs/heads/{name}")])?;
     ensure!(!name.starts_with('-'), "invalid branch");
-    Ok(())
+    workflow::issue(r, name)
 }
 
 fn preview(r: &Rules, publish: Option<(String, String)>) -> Result<Value> {
@@ -172,28 +189,48 @@ fn preview(r: &Rules, publish: Option<(String, String)>) -> Result<Value> {
 
 fn run(action: Action) -> Result<Value> {
     let path = PathBuf::from(git(&["rev-parse", "--show-toplevel"])?).join("versioner.yaml");
-    if matches!(action, Action::Init) {
+    if let Action::Init { guided } = action {
         let mut yaml = include_str!("default.yaml").to_owned();
         if let Ok(id) = git(&["rev-parse", "--verify", "HEAD"]) {
             yaml += &format!("  start_after: {id}\n")
+        }
+        if guided {
+            yaml = workflow::setup(yaml)?;
         }
         fs::File::create_new(&path)
             .context("cannot create versioner.yaml")?
             .write_all(yaml.as_bytes())?;
         return Ok(json!({"created":path}));
     }
-    let r = Rules::parse(
-        &fs::read_to_string(path).context("cannot read versioner.yaml, try versioner init")?,
-    )?;
+    let yaml =
+        fs::read_to_string(&path).context("cannot read versioner.yaml, try versioner init")?;
+    if matches!(action, Action::Configure) {
+        return workflow::configure(&path, yaml);
+    }
+    let r = Rules::parse(&yaml)?;
     match action {
-        Action::Init => unreachable!(),
+        Action::Configure | Action::Init { .. } => unreachable!(),
+        Action::Ticket(t) => t.run(),
+        Action::Route {
+            source,
+            base,
+            method,
+        } => workflow::route(
+            &r,
+            match source {
+                Some(s) => s,
+                None => current()?,
+            },
+            base,
+            method,
+        ),
         Action::Policy => Ok(serde_json::to_value(r.policy)?),
         Action::Validate {
             file,
             check_branch: branch,
         } => {
             if branch {
-                check_branch(&r, &current()?)?
+                check_branch(&r, &current()?)?;
             }
             let msg = match file {
                 Some(p) => fs::read_to_string(p)?,
@@ -215,11 +252,20 @@ fn run(action: Action) -> Result<Value> {
                 Some(n) => n,
                 None => current()?,
             };
-            check_branch(&r, &name)?;
+            let ticket = check_branch(&r, &name)?;
             if create {
-                git(&["switch", "-c", &name])?;
+                if r.policy.workflow.is_some() {
+                    let base = workflow::target(&r);
+                    ensure!(
+                        git(&["status", "--porcelain"])?.is_empty(),
+                        "clean working tree required"
+                    );
+                    git(&["switch", "-c", &name, &format!("refs/heads/{base}")])?;
+                } else {
+                    git(&["switch", "-c", &name])?;
+                }
             }
-            Ok(json!({"branch":name,"created":create}))
+            Ok(json!({"branch":name,"created":create,"ticket":ticket}))
         }
         Action::Preview => preview(&r, None),
         Action::Release { tag, head } => preview(&r, Some((tag, head))),

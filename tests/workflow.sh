@@ -1,5 +1,6 @@
 set -eu
 v=$1
+hooks="$PWD/.githooks"
 repo=$(mktemp -d)
 trap 'rm -rf "$repo"' EXIT
 cd "$repo"
@@ -41,3 +42,47 @@ git commit -qm invalid --allow-empty
 reject "$v" preview
 sed -i 's/{type}({scope}): {subject}/[{scope}] {type} - {subject}/' versioner.yaml
 printf '[cli] fix - handle errors\n\nWhy' | "$v" validate
+
+mkdir guided
+cd guided
+git init -q -b master
+git config user.name Tester
+git config user.email test@example.org
+printf 'master\ndev\ny\nsquash\n' | "$v" init --guided
+git add versioner.yaml
+git commit -qm setup
+git branch dev
+reject "$v" branch dev
+reject "$v" branch master
+reject "$v" branch feat/no-number
+"$v" route --source dev --base master --method merge
+reject "$v" route --source dev --base master --method squash
+printf 'Show release history\nCompare past versions\nLatest tag shown first\n' | "$v" ticket --json | grep -q 'Acceptance criteria'
+mkdir .git/bin
+export PATH="$PWD/.git/bin:$PATH"
+ln -s "$v" .git/bin/versioner
+cat > .git/bin/gh <<'MOCK'
+#!/bin/sh
+case "$*" in
+ 'api repos/{owner}/{repo}/issues/42') printf '%s\n' '{"state":"open","title":"Show release history","body":"### Goal\r\n\r\nCompare past versions\r\n\r\n### Acceptance criteria\r\n\r\nLatest tag shown first"}';;
+ 'api repos/{owner}/{repo}/issues/43') printf '%s\n' '{"state":"closed"}';;
+ 'api repos/{owner}/{repo}/issues/44') printf '%s\n' '{"state":"open","title":"Missing details"}';;
+ 'issue create --title Show release history --body '* ) echo "mock-url";;
+ *) exit 1;;
+esac
+MOCK
+chmod +x .git/bin/gh
+"$v" ticket --title 'Show release history' --goal 'Compare past versions' --acceptance 'Latest tag shown first' --create | grep -q mock-url
+reject "$v" branch feat/43-closed
+reject "$v" branch feat/44-incomplete
+reject "$v" branch feat/45-unavailable
+reject "$v" route --source feat/42-history --base master
+git config core.hooksPath "$hooks"
+reject git commit --allow-empty -m 'feat(cli): invalid location' -m 'Check hook'
+"$v" branch feat/42-history --create
+"$v" route --base dev --method squash
+git commit --allow-empty -m 'feat(cli): show release history' -m 'Compare versions'
+printf '\n\nn\n\nn\n' | "$v" configure --json | grep -q '"saved":false'
+"$v" route --base dev --method squash
+printf '\n\nn\nrebase\ny\n' | "$v" configure --json | grep -q '"saved":true'
+"$v" route --source feat/history --base master --method rebase

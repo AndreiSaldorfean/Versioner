@@ -68,3 +68,49 @@ a local annotated tag. With changelog enabled, commit titles appear in the
 tag notes. Versioner leaves package files and remotes untouched. Tests and
 human approval are workflow steps. The CLI cannot verify that they occurred.
 Planning validates supplied messages only. The agent handles grouping and staging.
+
+## Guided workflows
+
+Run `versioner init --guided` in a new project or `versioner configure` to
+choose workflow settings again. The latter previews the complete YAML before
+saving. Saving reformats YAML and removes comments. Other policy settings
+remain editable in the file.
+
+This checkout uses work branches into main via squash, with tickets disabled.
+For a development branch and required GitHub tickets, use these settings
+alongside your existing commit and release sections.
+
+```yaml
+branch:
+  main: main
+  direct_commits: false
+  format: "{type}/{issue}-{description}"
+workflow:
+  integration: dev
+  tickets: true
+  merge: squash
+```
+
+With a workflow, main, master, dev, develop and the configured release and
+integration branches are protected by the branch check. Enable the commit-msg
+hook described above to apply it to local commits. Configure GitHub rulesets
+separately to require PRs and checks on protected branches.
+
+1. With tickets enabled, authenticate using `gh auth login`. Use the GitHub
+   task form or run `versioner ticket` for a local draft. For an agent, supply
+   `--title "Show release history" --goal "Compare past versions" --acceptance "Latest tag appears first"`.
+   Add `--create` to submit to the current gh repository. Check that gh targets the
+   intended repository. The CLI formats your text and checks basic completeness.
+2. With a clean tree and up-to-date local dev, run
+   `versioner branch feat/42-history --create`. The branch starts at local dev.
+   Branch checks query GitHub for open issue 42, its title, Goal and Acceptance
+   criteria. Missing access, missing fields and closed tickets block the check.
+   Review the returned issue before coding.
+3. Run `versioner route` for the expected PR. To check a proposed route use
+   `versioner route --source feat/42-history --base dev --method squash`.
+   Work PRs allow the configured method (squash, merge or rebase).
+   Promotions use `versioner route --source dev --base main --method merge`
+   to preserve ancestry. Route checks do not open or merge PRs.
+4. To skip dev, set integration to null. To work offline, set tickets to false
+   and remove `{issue}-` from the branch format. Omit workflow entirely for
+   original branch creation from HEAD.

@@ -15,8 +15,17 @@ policy_struct!(Policy {
     schema: u8,
     commit: Commit,
     branch: Branch,
+    workflow: Option<Workflow>,
     release: Release
 });
+policy_struct!(Workflow { integration:Option<String>, tickets:bool, merge:Method });
+#[derive(Serialize, Deserialize, PartialEq, Clone, clap::ValueEnum)]
+#[serde(rename_all = "lowercase")]
+pub enum Method {
+    Squash,
+    Merge,
+    Rebase,
+}
 policy_struct!(Commit {format:String,max_subject_length:usize,body:Body,scopes:Vec<String>,types:BTreeMap<String,Bump>});
 policy_struct!(Branch {
     main: String,
@@ -43,7 +52,7 @@ pub enum Bump {
 pub struct Rules {
     pub policy: Policy,
     header: Regex,
-    branch: Regex,
+    pub branch: Regex,
     pub tag: Regex,
 }
 
@@ -97,13 +106,24 @@ impl Rules {
             fields.push(("scope", &scopes));
         }
         let header = template(&c.format, &fields)?;
-        let branch = template(
-            &policy.branch.format,
-            &[
-                ("type", &types),
-                ("description", "[a-z0-9]+(?:-[a-z0-9]+)*"),
-            ],
-        )?;
+        let mut branch_fields = vec![
+            ("type", types.as_str()),
+            ("description", "[a-z0-9]+(?:-[a-z0-9]+)*"),
+        ];
+        if let Some(w) = &policy.workflow {
+            ensure!(
+                !policy.branch.direct_commits,
+                "workflow requires direct_commits: false"
+            );
+            ensure!(
+                w.integration.as_ref() != Some(&policy.branch.main),
+                "integration and main must differ"
+            );
+            if w.tickets {
+                branch_fields.push(("issue", "[1-9][0-9]*"));
+            }
+        }
+        let branch = template(&policy.branch.format, &branch_fields)?;
         let tag = template(
             &policy.release.tag_format,
             &[("version", r"[0-9]+\.[0-9]+\.[0-9]+")],
@@ -141,6 +161,13 @@ impl Rules {
     }
     pub fn check_branch(&self, name: &str) -> Result<()> {
         let b = &self.policy.branch;
+        if let Some(w) = &self.policy.workflow {
+            ensure!(
+                !matches!(name, "main" | "master" | "dev" | "develop")
+                    && w.integration.as_deref() != Some(name),
+                "protected branch {name}"
+            );
+        }
         if name == b.main {
             ensure!(b.direct_commits, "direct commits to {name} disabled")
         } else {
