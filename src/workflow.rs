@@ -71,7 +71,7 @@ pub fn target(r: &Rules) -> &str {
         .unwrap_or(&r.policy.branch.main)
 }
 
-fn gh(args: &[&str]) -> Result<String> {
+pub(crate) fn gh(args: &[&str]) -> Result<String> {
     let output = Command::new("gh")
         .env("GH_PROMPT_DISABLED", "1")
         .args(args)
@@ -132,14 +132,14 @@ pub fn issue(r: &Rules, name: &str) -> Result<Value> {
 #[derive(clap::Args)]
 pub struct Ticket {
     #[arg(long)]
-    title: Option<String>,
+    pub(crate) title: Option<String>,
     #[arg(long)]
-    goal: Option<String>,
+    pub(crate) goal: Option<String>,
     #[arg(long)]
-    acceptance: Option<String>,
+    pub(crate) acceptance: Option<String>,
     /// Submit to the current GitHub repository
     #[arg(long)]
-    create: bool,
+    pub(crate) create: bool,
 }
 impl Ticket {
     pub fn run(self) -> Result<Value> {

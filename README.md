@@ -114,3 +114,19 @@ separately to require PRs and checks on protected branches.
 4. To skip dev, set integration to null. To work offline, set tickets to false
    and remove `{issue}-` from the branch format. Omit workflow entirely for
    original branch creation from HEAD.
+
+## Desktop editor
+
+Run `cargo run --locked -- gui` here or `versioner gui` in a repository with
+a valid versioner.yaml. Run `versioner init` first for a new repository.
+
+Select nodes in Git workflow to edit the work pattern, integration branch
+and release branch. Commit rules pairs a sample header with per-type version
+bumps. The right pane previews the draft. Save policy validates it and asks
+before replacing the file. Saving reformats YAML and removes comments.
+Closing the window discards unsaved edits.
+
+GitHub issues uses the current authenticated gh repository. Load open issues
+on demand or review a draft before posting. Release preview reads local history
+without tagging. Agent guide generates text to copy into AGENTS.md. Its options
+affect the generated text only.

@@ -1,3 +1,4 @@
+mod gui;
 mod policy;
 mod workflow;
 use anyhow::{Context, Result, ensure};
@@ -21,6 +22,8 @@ struct Cli {
 }
 #[derive(Subcommand)]
 enum Action {
+    /// Open the desktop policy editor
+    Gui,
     /// Write the starter policy, excluding existing history
     Init {
         #[arg(long)]
@@ -209,6 +212,7 @@ fn run(action: Action) -> Result<Value> {
     }
     let r = Rules::parse(&yaml)?;
     match action {
+        Action::Gui => gui::open(path, yaml, r),
         Action::Configure | Action::Init { .. } => unreachable!(),
         Action::Ticket(t) => t.run(),
         Action::Route {
