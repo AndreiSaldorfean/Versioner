@@ -22,3 +22,8 @@ release:
   initial: 0.0.0
   tag_format: "v{version}"
   changelog: true
+workflow:
+  gitflow: true
+  integration: develop
+  tickets: false
+  merge: merge

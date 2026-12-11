@@ -15,6 +15,8 @@ git tag v1.2.3
 git commit -qm legacy2 --allow-empty
 "$v" init
 reject "$v" init
+# Exercise a legacy policy without a workflow section.
+sed -i '/^workflow:/,$d' versioner.yaml
 reject "$v" branch main
 reject "$v" branch feat/Bad
 "$v" branch feat/example --create
@@ -86,3 +88,55 @@ printf '\n\nn\n\nn\n' | "$v" configure --json | grep -q '"saved":false'
 "$v" route --base dev --method squash
 printf '\n\nn\nrebase\ny\n' | "$v" configure --json | grep -q '"saved":true'
 "$v" route --source feat/history --base master --method rebase
+
+mkdir "$repo/gitflow"
+cd "$repo/gitflow"
+git init -q -b main
+git config user.name Tester
+git config user.email test@example.org
+"$v" init
+git add versioner.yaml
+git commit -qm 'chore(core): initialize' -m 'Set up rules'
+git branch develop
+git config core.hooksPath "$hooks"
+reject git commit --allow-empty -m 'fix(core): direct' -m Why
+reject "$v" branch feat/test
+reject "$v" branch release/not-semver
+reject "$v" route --source develop --base main
+reject "$v" route --source feature/history --base main
+reject "$v" route --source hotfix/login --base develop --method squash
+"$v" branch feature/history --create
+git commit -q --allow-empty -m 'feat(core): add history' -m Why
+merge_work() {
+ git switch -q "$1"
+ git merge --no-ff --no-commit "$2"
+ git commit --no-edit
+}
+git switch -q main
+git merge --no-ff --no-commit feature/history
+reject git commit --no-edit
+git merge --abort
+merge_work develop feature/history
+reject git commit --allow-empty -m 'fix(core): direct' -m Why
+git switch -q main
+reject "$v" branch release/1.0.0 --create
+"$v" branch release/0.1.0 --create
+test "$(git rev-parse HEAD)" = "$(git rev-parse develop)"
+reject git commit --allow-empty -m 'feat(core): new change' -m Why
+git commit --allow-empty -m 'fix(core): stabilize' -m Why
+merge_work main release/0.1.0
+reject "$v" release --head "$(git rev-parse HEAD)" --tag v0.1.0
+merge_work develop release/0.1.0
+git switch -q main
+"$v" release --head "$(git rev-parse HEAD)" --tag v0.1.0
+git switch -q develop
+"$v" branch hotfix/login --create
+test "$(git rev-parse HEAD)" = "$(git rev-parse main)"
+reject git commit --allow-empty -m 'feat(core): new change' -m Why
+git commit --allow-empty -m 'fix(core): repair login' -m Why
+merge_work develop hotfix/login
+merge_work main hotfix/login
+"$v" release --head "$(git rev-parse HEAD)" --tag v0.1.1
+git switch -q develop
+"$v" preview --json | grep -q '"current":"0.1.1"'
+"$v" preview --json | grep -q '"tag":null'

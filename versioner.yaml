@@ -24,6 +24,7 @@ release:
   changelog: true
   start_after: a7b342084a9bf009b77b8609f02e33666db50491
 workflow:
-  integration: null
+  gitflow: true
+  integration: develop
   tickets: false
-  merge: squash
+  merge: merge

@@ -10,7 +10,7 @@ With Git and a current stable Rust toolchain installed, run these commands from 
 ```sh
 cargo install --locked --path .
 versioner policy --json
-versioner branch feat/preview-tags
+versioner branch feature/preview-tags
 printf 'feat(cli): preview tags\n\nShow the next version before tagging.\n' | versioner validate
 versioner plan --json <<'JSON'
 ["feat(cli): preview tags\n\nShow the next version.", "test(tests): cover tags\n\nCheck duplicate names."]
@@ -43,8 +43,7 @@ before committing the file. See [AGENTS.md](AGENTS.md) for an example agent work
 The optional [.githooks/commit-msg](.githooks/commit-msg) hook needs Versioner on
 PATH. Enable with `git config --local core.hooksPath .githooks` if you have no
 existing hooks to preserve. Otherwise integrate the check into your current hook.
-It checks every commit message, including merge messages. Use squash merges
-with compliant titles and bodies. Local hooks can be bypassed.
+It checks every commit message, including merge messages. Use merge commits in Gitflow mode. Local hooks can be bypassed.
 
 In CI, use a full checkout with tags and run `versioner preview --json` to reject
 invalid unreleased non-merge commits. For a proposed squash message use
@@ -69,51 +68,48 @@ tag notes. Versioner leaves package files and remotes untouched. Tests and
 human approval are workflow steps. The CLI cannot verify that they occurred.
 Planning validates supplied messages only. The agent handles grouping and staging.
 
-## Guided workflows
+## Gitflow
 
-Run `versioner init --guided` in a new project or `versioner configure` to
-choose workflow settings again. The latter previews the complete YAML before
-saving. Saving reformats YAML and removes comments. Other policy settings
-remain editable in the file.
+This repository and new `versioner init` policies use
+[Gitflow](https://www.atlassian.com/git/tutorials/comparing-workflows/gitflow-workflow).
+Keep local main and develop current. Create develop from main once with
+`git branch develop main` if it does not exist. Commit the initial policy before
+enabling the hook. Select a work type in the desktop workflow view to see its route.
 
-This checkout uses work branches into main via squash, with tickets disabled.
-For a development branch and required GitHub tickets, use these settings
-alongside your existing commit and release sections.
+| Branch | Start | Required merges |
+| --- | --- | --- |
+| feature/history | develop | develop |
+| release/1.2.0 | develop | main and develop |
+| hotfix/login | main | main and develop |
 
-```yaml
-branch:
-  main: main
-  direct_commits: false
-  format: "{type}/{issue}-{description}"
-workflow:
-  integration: dev
-  tickets: true
-  merge: squash
-```
+When tickets are enabled, include the issue number, e.g. `feature/42-history`,
+`release/43-1.2.0` or `hotfix/44-login`. Use `versioner ticket` for a draft.
+Only `--create` posts it. Keep the issue open through the last merge.
 
-With a workflow, main, master, dev, develop and the configured release and
-integration branches are protected by the branch check. Enable the commit-msg
-hook described above to apply it to local commits. Configure GitHub rulesets
-separately to require PRs and checks on protected branches.
+Use `versioner branch NAME --create` on a clean tree to enforce the start
+point. Release names must match the next stable version from develop.
+Branch-aware commit validation rejects feature, breaking, minor and major
+changes during stabilization. Manually created branches lack provable origins.
+Use `versioner route --source NAME --base develop --method merge` to validate
+a proposed PR. Read required_bases to see every required destination.
 
-1. With tickets enabled, authenticate using `gh auth login`. Use the GitHub
-   task form or run `versioner ticket` for a local draft. For an agent, supply
-   `--title "Show release history" --goal "Compare past versions" --acceptance "Latest tag appears first"`.
-   Add `--create` to submit to the current gh repository. Check that gh targets the
-   intended repository. The CLI formats your text and checks basic completeness.
-2. With a clean tree and up-to-date local dev, run
-   `versioner branch feat/42-history --create`. The branch starts at local dev.
-   Branch checks query GitHub for open issue 42, its title, Goal and Acceptance
-   criteria. Missing access, missing fields and closed tickets block the check.
-   Review the returned issue before coding.
-3. Run `versioner route` for the expected PR. To check a proposed route use
-   `versioner route --source feat/42-history --base dev --method squash`.
-   Work PRs allow the configured method (squash, merge or rebase).
-   Promotions use `versioner route --source dev --base main --method merge`
-   to preserve ancestry. Route checks do not open or merge PRs.
-4. To skip dev, set integration to null. To work offline, set tickets to false
-   and remove `{issue}-` from the branch format. Omit workflow entirely for
-   original branch creation from HEAD.
+For a local merge with the hook enabled, switch to the destination and run
+`git merge --no-ff --no-commit NAME`, then `git commit --no-edit`. The hook
+requires a pending merge and one matching local work branch at the source tip.
+Repeat for the second destination before removing a release or hotfix branch.
+Release tagging checks that main ends in a merge whose second parent is
+reachable from develop. Preview considers tags on local main as well as HEAD.
+
+Branch protection and required checks on the Git host are separate. A local
+hook cannot stop arbitrary pushes, fast-forwards or bypasses. Use a trusted
+policy in CI and validate PR source and target names with `versioner route`.
+
+### Other workflows
+
+Existing custom policies remain supported. Disable Gitflow in the editor
+or run `versioner init --guided` in a new project for custom integration
+branches and merge methods. With Gitflow enabled, `versioner configure`
+keeps the fixed routes and prompts for ticket enforcement.
 
 ## Desktop editor
 

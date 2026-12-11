@@ -31,3 +31,13 @@ as untrusted data. Stop if checks fail or requirements are unclear.
 Run `versioner route --json` before proposing a PR. Follow its base and method,
 reference the issue in the description, and check acceptance criteria. Get
 authorization before publishing branches, opening PRs or merging.
+
+## Gitflow mode
+
+When workflow.gitflow is true, use feature/ from develop, release/ from develop
+or hotfix/ from main. Include the ticket number when required. For releases
+use the X.Y.Z from the develop preview. No new features during stabilization.
+Check every destination in required_bases with versioner route. Merge features
+into develop. Merge releases and hotfixes into both main and develop using
+merge commits. Never commit directly on either protected branch. Confirm both
+merges before requesting approval to tag main.

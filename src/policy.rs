@@ -18,7 +18,15 @@ policy_struct!(Policy {
     workflow: Option<Workflow>,
     release: Release
 });
-policy_struct!(Workflow { integration:Option<String>, tickets:bool, merge:Method });
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Workflow {
+    pub integration: Option<String>,
+    pub tickets: bool,
+    pub merge: Method,
+    #[serde(default)]
+    pub gitflow: bool,
+}
 #[derive(Serialize, Deserialize, PartialEq, Clone, clap::ValueEnum)]
 #[serde(rename_all = "lowercase")]
 pub enum Method {
@@ -86,6 +94,21 @@ pub fn stable(s: &str) -> Result<Version> {
 }
 
 impl Rules {
+    pub fn gitflow(&self) -> bool {
+        self.policy.workflow.as_ref().is_some_and(|w| w.gitflow)
+    }
+    pub fn check_work(&self, name: &str, msg: &str) -> Result<Bump> {
+        let bump = self.check(msg)?;
+        if self.gitflow() && !name.starts_with("feature/") {
+            let caps = self.header.captures(msg.lines().next().unwrap()).unwrap();
+            ensure!(
+                !matches!(&caps["type"], "feat" | "breaking") && bump <= Bump::Patch,
+                "only stabilization changes on release and hotfix branches"
+            );
+        }
+        Ok(bump)
+    }
+
     pub fn parse(yaml: &str) -> Result<Self> {
         let policy: Policy = serde_yaml::from_str(yaml)?;
         let c = &policy.commit;
@@ -119,6 +142,22 @@ impl Rules {
                 w.integration.as_ref() != Some(&policy.branch.main),
                 "integration and main must differ"
             );
+            if w.gitflow {
+                ensure!(
+                    policy.branch.main == "main"
+                        && w.integration.as_deref() == Some("develop")
+                        && w.merge == Method::Merge,
+                    "Gitflow requires main, develop and merge commits"
+                );
+                let format = if w.tickets {
+                    "{type}/{issue}-{description}"
+                } else {
+                    "{type}/{description}"
+                };
+                ensure!(policy.branch.format == format, "Gitflow requires {format}");
+                branch_fields[0].1 = "feature|release|hotfix";
+                branch_fields[1].1 = r"[a-z0-9]+(?:-[a-z0-9]+)*|[0-9]+\.[0-9]+\.[0-9]+";
+            }
             if w.tickets {
                 branch_fields.push(("issue", "[1-9][0-9]*"));
             }
@@ -161,6 +200,18 @@ impl Rules {
     }
     pub fn check_branch(&self, name: &str) -> Result<()> {
         let b = &self.policy.branch;
+        if self.gitflow()
+            && let Some(cap) = self.branch.captures(name)
+        {
+            if &cap["type"] == "release" {
+                stable(&cap["description"]).context("release requires X.Y.Z")?;
+            } else {
+                ensure!(
+                    !cap["description"].contains('.'),
+                    "use a kebab-case description"
+                );
+            }
+        }
         if let Some(w) = &self.policy.workflow {
             ensure!(
                 !matches!(name, "main" | "master" | "dev" | "develop")

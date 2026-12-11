@@ -126,6 +126,7 @@ impl Editor {
             if enabled {
                 p.branch.direct_commits = false;
                 p.workflow = Some(Workflow {
+                    gitflow: false,
                     integration: None,
                     tickets: false,
                     merge: Method::Squash,
@@ -144,6 +145,59 @@ impl Editor {
             );
             return;
         };
+        if ui
+            .checkbox(&mut w.gitflow, "Gitflow  /  main + develop")
+            .changed()
+            && w.gitflow
+        {
+            p.branch.main = "main".into();
+            w.integration = Some("develop".into());
+            w.merge = Method::Merge;
+            self.focus = 0;
+        }
+        if w.gitflow {
+            ui.checkbox(&mut w.tickets, "Require an open GitHub issue");
+            p.branch.format = if w.tickets {
+                "{type}/{issue}-{description}"
+            } else {
+                "{type}/{description}"
+            }
+            .into();
+            ui.label("Protected branches    main   /   develop");
+            ui.horizontal(|ui| {
+                for (i, label) in ["Feature", "Release", "Hotfix"].iter().enumerate() {
+                    ui.selectable_value(&mut self.focus, i, *label);
+                }
+            });
+            let kind = ["feature", "release", "hotfix"][self.focus];
+            let desc = ["history", "1.2.0", "repair-login"][self.focus];
+            let name = format!("{kind}/{}{desc}", if w.tickets { "42-" } else { "" });
+            let route = gitflow::path(&name).unwrap();
+            panel().show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                for (label, text) in [
+                    ("START FROM", route.origin),
+                    ("WORK BRANCH", &name),
+                    ("MERGE INTO", &route.destinations.join("  +  ")),
+                ] {
+                    ui.label(R::new(label).small().color(MINT));
+                    ui.monospace(text);
+                }
+                if ui.button("Copy example command").clicked() {
+                    ui.ctx()
+                        .copy_text(format!("versioner branch {name} --create"));
+                }
+            });
+            ui.label(
+                [
+                    "Build features on develop-based branches. Merge back into develop.",
+                    "Stabilize a version. Merge into main and develop before tagging main.",
+                    "Patch production from main. Merge into main and develop before tagging main.",
+                ][self.focus],
+            );
+            ui.small("Use merge commits. Install the commit-msg hook for local enforcement and protect both branches on GitHub.");
+            return;
+        }
         ui.add_space(6.);
         panel().show(ui, |ui| {
             ui.set_width(ui.available_width());
@@ -534,6 +588,9 @@ impl Editor {
             "Create work branches with `versioner branch NAME --create` using {}. Validate messages with `versioner validate --check-branch`.\n",
             p.branch.format
         );
+        if p.workflow.as_ref().is_some_and(|w| w.gitflow) {
+            guide += "Gitflow: feature and release start from develop, hotfix from main. Use X.Y.Z for release descriptions. Merge features into develop. Merge release and hotfix branches into main and develop before tagging main. Use merge commits.\n";
+        }
         if p.workflow.is_some() {
             guide += "Check `versioner route --json` before opening a PR.\n";
         }
@@ -559,7 +616,7 @@ mod tests {
         let path = std::env::temp_dir().join(format!("versioner-test-{}.yaml", std::process::id()));
         let initial = include_str!("default.yaml");
         fs::File::create_new(&path)?.write_all(initial.as_bytes())?;
-        let updated = initial.replace("main: main", "main: master");
+        let updated = initial.replace("changelog: true", "changelog: false");
         assert!(
             save(
                 &path,

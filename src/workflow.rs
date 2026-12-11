@@ -31,6 +31,16 @@ pub fn configure(path: &std::path::Path, original: String) -> Result<Value> {
 
 pub fn setup(mut yaml: String) -> Result<String> {
     let mut p: serde_yaml::Value = serde_yaml::from_str(&yaml)?;
+    if p["workflow"]["gitflow"].as_bool() == Some(true) {
+        p["workflow"]["tickets"] = yes("Require open GitHub issues via gh? [y/N]")?.into();
+        p["branch"]["format"] = if p["workflow"]["tickets"] == true {
+            "{type}/{issue}-{description}"
+        } else {
+            "{type}/{description}"
+        }
+        .into();
+        return Ok(serde_yaml::to_string(&p)?);
+    }
     let main = ask(&format!(
         "Release branch [{}]",
         p["branch"]["main"].as_str().context("missing main")?
@@ -180,6 +190,9 @@ pub fn route(
         .workflow
         .as_ref()
         .context("enable workflow first")?;
+    if w.gitflow {
+        return gitflow::route(r, source, base, method);
+    }
     let promotion = w.integration.as_ref() == Some(&source);
     let (dest, expected) = if promotion {
         (r.policy.branch.main.as_str(), &Method::Merge)

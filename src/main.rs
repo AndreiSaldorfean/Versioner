@@ -1,3 +1,4 @@
+mod gitflow;
 mod gui;
 mod policy;
 mod workflow;
@@ -93,15 +94,23 @@ fn check_branch(r: &Rules, name: &str) -> Result<Value> {
 }
 
 fn preview(r: &Rules, publish: Option<(String, String)>) -> Result<Value> {
+    preview_at(r, publish, git(&["rev-parse", "HEAD"])?)
+}
+fn preview_at(r: &Rules, publish: Option<(String, String)>, head: String) -> Result<Value> {
     let release = &r.policy.release;
-    let head = git(&["rev-parse", "HEAD"])?;
     ensure!(
         git(&["rev-parse", "--is-shallow-repository"])? == "false",
         "fetch full history and tags first"
     );
     let mut version = stable(&release.initial)?;
     let mut base = None;
-    for name in git(&["tag", "--merged", &head])?.lines() {
+    // A Gitflow tag points to the main-side merge, which need not be
+    // reachable from the independent back-merge into develop.
+    let mut tag_args = vec!["tag", "--merged", &head];
+    if r.gitflow() && git(&["rev-parse", "--verify", "refs/heads/main"]).is_ok() {
+        tag_args.extend(["--merged", "refs/heads/main"]);
+    }
+    for name in git(&tag_args)?.lines() {
         if let Some(cap) = r.tag.captures(name) {
             let v = stable(&cap["version"])?;
             if base.is_none() || v > version {
@@ -176,6 +185,9 @@ fn preview(r: &Rules, publish: Option<(String, String)>) -> Result<Value> {
             git(&["status", "--porcelain"])?.is_empty(),
             "clean working tree required"
         );
+        if r.gitflow() {
+            gitflow::before_tag(&head)?;
+        }
         git(&[
             "tag",
             "-a",
@@ -195,10 +207,11 @@ fn run(action: Action) -> Result<Value> {
     if let Action::Init { guided } = action {
         let mut yaml = include_str!("default.yaml").to_owned();
         if let Ok(id) = git(&["rev-parse", "--verify", "HEAD"]) {
-            yaml += &format!("  start_after: {id}\n")
+            yaml = yaml.replace("release:\n", &format!("release:\n  start_after: {id}\n"))
         }
         if guided {
-            yaml = workflow::setup(yaml)?;
+            // Guided setup also supports the custom workflow used by older policies.
+            yaml = workflow::setup(yaml.replace("gitflow: true", "gitflow: false"))?;
         }
         fs::File::create_new(&path)
             .context("cannot create versioner.yaml")?
@@ -233,14 +246,26 @@ fn run(action: Action) -> Result<Value> {
             file,
             check_branch: branch,
         } => {
-            if branch {
-                check_branch(&r, &current()?)?;
-            }
+            let name = if branch {
+                let name = current()?;
+                if r.gitflow() && matches!(name.as_str(), "main" | "develop") {
+                    gitflow::merge(&r, &name)?;
+                    return Ok(json!({"valid":true,"merge":true}));
+                }
+                check_branch(&r, &name)?;
+                Some(name)
+            } else {
+                None
+            };
             let msg = match file {
                 Some(p) => fs::read_to_string(p)?,
                 None => io::read_to_string(io::stdin())?,
             };
-            Ok(json!({"valid":true,"bump":r.check(&msg)?}))
+            let bump = match name {
+                Some(n) => r.check_work(&n, &msg)?,
+                None => r.check(&msg)?,
+            };
+            Ok(json!({"valid":true,"bump":bump}))
         }
         Action::Plan => {
             let messages: Vec<String> = serde_json::from_reader(io::stdin())?;
@@ -259,11 +284,30 @@ fn run(action: Action) -> Result<Value> {
             let ticket = check_branch(&r, &name)?;
             if create {
                 if r.policy.workflow.is_some() {
-                    let base = workflow::target(&r);
+                    let base = if r.gitflow() {
+                        gitflow::path(&name)?.origin
+                    } else {
+                        workflow::target(&r)
+                    };
                     ensure!(
                         git(&["status", "--porcelain"])?.is_empty(),
                         "clean working tree required"
                     );
+                    if r.gitflow() {
+                        git(&["rev-parse", "--verify", &format!("refs/heads/{base}")])
+                            .with_context(|| format!("missing local {base} branch"))?;
+                        if name.starts_with("release/") {
+                            let expected = &r.branch.captures(&name).unwrap()["description"];
+                            let info =
+                                preview_at(&r, None, git(&["rev-parse", "refs/heads/develop"])?)?;
+                            ensure!(
+                                info["tag"].is_string() && info["next"] == expected,
+                                "release must match develop preview (next {}, tag {})",
+                                info["next"],
+                                info["tag"]
+                            );
+                        }
+                    }
                     git(&["switch", "-c", &name, &format!("refs/heads/{base}")])?;
                 } else {
                     git(&["switch", "-c", &name])?;
