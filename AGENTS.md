@@ -41,3 +41,13 @@ Check every destination in required_bases with versioner route. Merge features
 into develop. Merge releases and hotfixes into both main and develop using
 merge commits. Never commit directly on either protected branch. Confirm both
 merges before requesting approval to tag main.
+
+## Release readiness
+
+Use `versioner readiness --json` for develop. Read ready and blockers even when
+the command exits successfully. Check the milestone, commit ID and changes.
+Obtain approval for the exact tag and SHA before running prepare or candidate.
+Keep the release tracking ticket outside the milestone. Retain the source
+branch until tagging. On main run `versioner readiness --current --json`
+and `versioner preview --json` before requesting final approval.
+Packaging, tag pushes and GitHub publication require separate authorization.

@@ -1,0 +1,82 @@
+name: Versioner packages
+on:
+  push:
+    branches: ['**']
+    tags: ['v*']
+  pull_request:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Stable tag approved for publication (vX.Y.Z)
+        type: string
+        required: true
+      commit:
+        description: Full reviewed commit SHA on main
+        type: string
+        required: true
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Check approved tag and build its exact commit
+        if: github.event_name == 'workflow_dispatch'
+        env:
+          TAG: ${{ inputs.tag }}
+          SHA: ${{ inputs.commit }}
+        run: |
+          set -euo pipefail
+          [[ "$GITHUB_REF" == refs/heads/main ]]
+          [[ "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          [[ "$SHA" =~ ^[0-9a-f]{40}$ ]]
+          test "$(git rev-parse "refs/tags/$TAG^{commit}")" = "$SHA"
+          git merge-base --is-ancestor "$SHA" origin/main
+          git switch --detach "$SHA"
+      - name: Test
+        run: |
+          cargo fmt --check
+          cargo clippy --locked --all-targets -- -D warnings
+          cargo test --locked
+      - name: Package Linux x86-64
+        if: github.ref_type == 'tag' || github.event_name == 'workflow_dispatch'
+        run: |
+          cargo build --locked --release
+          mkdir dist
+          tar -czf dist/versioner-linux-x86_64.tar.gz -C target/release versioner -C "$GITHUB_WORKSPACE" README.md LICENSE
+          cd dist
+          sha256sum *.tar.gz > SHA256SUMS
+      - uses: actions/upload-artifact@v4
+        if: github.ref_type == 'tag' || github.event_name == 'workflow_dispatch'
+        with:
+          name: linux-package
+          path: dist/
+          if-no-files-found: error
+
+  publish:
+    needs: verify
+    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: linux-package
+          path: dist
+      - name: Publish reviewed stable tag
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ inputs.tag }}
+          SHA: ${{ inputs.commit }}
+        run: |
+          set -euo pipefail
+          test "$(gh api "repos/$GH_REPO/commits/$TAG" --jq .sha)" = "$SHA"
+          gh release create "$TAG" --verify-tag --title "$TAG" --notes-from-tag dist/versioner-linux-x86_64.tar.gz dist/SHA256SUMS

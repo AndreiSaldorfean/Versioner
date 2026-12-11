@@ -51,22 +51,84 @@ invalid unreleased non-merge commits. For a proposed squash message use
 error object on stdout with `--json`. CLI usage errors exit 2. Configure required
 checks and push restrictions on your Git host separately.
 
-## Release locally
+## Release planning
 
-Run `versioner preview --json` after tests on the main branch. Versioner uses
-the highest matching reachable version and excludes history reachable from
-that tag or the configured baseline. The largest bump wins. A null tag means
-no release. Review the changes and use the exact tag and full HEAD from the preview.
+Run `versioner gui --releases` or `versioner readiness --json`. In Gitflow
+the default view examines **local develop**, even from a feature branch.
+Select Current branch or pass `--current` to review the checked-out branch.
+The report is a snapshot. Refresh after changes to Git, issues or CI.
+The largest bump since the last release wins once. Two fixes and a feature
+after 1.2.3 predict 1.3.0. No merge automatically tags or publishes anything.
 
-```sh
-versioner release --tag "$REVIEWED_TAG" --head "$REVIEWED_HEAD"
+New projects start with manual timing and no required remote checks.
+For milestone-driven preparation, edit the existing release section.
+
+```yaml
+release:
+  strategy: milestone
+  milestone: 7
+  required_checks: [verify]
+  initial: 0.0.0
+  tag_format: "v{version}"
+  changelog: true
 ```
 
-Release recalculates the preview, requires a clean main branch and creates
-a local annotated tag. With changelog enabled, commit titles appear in the
-tag notes. Versioner leaves package files and remotes untouched. Tests and
-human approval are workflow steps. The CLI cannot verify that they occurred.
-Planning validates supplied messages only. The agent handles grouping and staging.
+Keep any existing `start_after` value. Commit the reviewed policy to develop.
+Use the GitHub milestone number, not an issue number. The open milestone must
+contain at least one issue, all complete. Pull requests are excluded, declined
+issues do not count as complete, and open issues labeled blocker are called out.
+Keep the open release tracking ticket outside the milestone. Close the milestone
+after publishing and choose a new milestone for the next cycle.
+
+Both strategies can require named GitHub check runs. For example, `verify` is
+the test job in this repo. Use exact job names. Missing, pending, skipped or
+failed results block the operation. Push the reviewed commit through your normal
+authorized process before expecting GitHub checks. Authenticate gh and check
+its repository selection. Manual mode with an empty check list needs no
+network for readiness. Ticket enforcement remains independent.
+
+### Preparing and stabilizing
+
+1. Review the report, including the full head, proposed tag, changes and
+   blockers. A blocked report is still a successful query. Agents must
+   inspect `ready`. Get explicit approval for that head and tag.
+2. Select **Prepare release** and confirm, or use the following command.
+   Omit `--issue` if tickets are disabled.
+
+   ```sh
+   versioner prepare --head "$DEVELOP_SHA" --tag "$REVIEWED_TAG" --issue 42
+   ```
+
+   This rechecks readiness, requires a clean checkout and matching policy,
+   then creates and switches to a local release branch. The existing
+   `branch release/... --create` path also checks readiness.
+3. Stabilize on the release branch. Optionally review `readiness --current`
+   and approve a local candidate. Pass the predicted stable tag to
+   `versioner candidate --tag "$REVIEWED_TAG" --head "$RC_SHA" --number 1`.
+   For v1.3.0 this produces v1.3.0-rc.1. Candidates do not change the stable base.
+4. Merge the same source into main and develop. Keep the local source branch
+   through tagging. A unique hotfix branch at the main merge's second parent
+   bypasses milestone completion for a patch release. Required checks still apply.
+5. On main run `versioner readiness --current --json` and `versioner preview --json`.
+   Obtain fresh approval for the final **main** commit and tag. Run
+   `versioner release --tag "$REVIEWED_TAG" --head "$MAIN_SHA"`. This creates
+   a local annotated tag and rechecks the configured requirements. The CLI
+   cannot establish who approved a command. Tag pushes need separate approval.
+
+### Packages and publication
+
+The included GitHub Actions workflow is for Versioner itself. It runs tests
+on branches and pull requests. A pushed v-prefixed tag also builds a Linux
+x86-64 archive and SHA-256 checksum. Download them as the linux-package
+artifact. This job does not publish a GitHub Release.
+
+After explicit publication approval, run **Versioner packages** manually
+from main, supplying the stable vX.Y.Z tag and reviewed full commit SHA.
+It verifies the tag and main ancestry, retests and rebuilds the exact commit,
+then publishes the archive and checksum with the annotated tag notes.
+Restrict tag writes and workflow dispatch to authorized maintainers.
+Other projects need their own package workflow. Versioner does not rewrite
+package manifests or close milestones on its own.
 
 ## Gitflow
 
@@ -105,7 +167,7 @@ a proposed PR. Read required_bases to see every required destination.
 For a local merge with the hook enabled, switch to the destination and run
 `git merge --no-ff --no-commit NAME`, then `git commit --no-edit`. The hook
 requires a pending merge and one matching local work branch at the source tip.
-Repeat for the second destination before removing a release or hotfix branch.
+Repeat for the second destination and keep the source branch through tagging.
 Release tagging checks that main ends in a merge whose second parent is
 reachable from develop. Preview considers tags on local main as well as HEAD.
 
