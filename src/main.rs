@@ -1,0 +1,242 @@
+mod policy;
+use anyhow::{Context, Result, ensure};
+use clap::{Parser, Subcommand};
+use policy::{Bump, Rules, stable};
+use serde_json::{Value, json};
+use std::{
+    fs,
+    io::{self, Write},
+    path::PathBuf,
+    process::Command,
+};
+
+#[derive(Parser)]
+#[command(version, about = "Apply repository Git rules from versioner.yaml")]
+struct Cli {
+    #[arg(long, global = true)]
+    json: bool,
+    #[command(subcommand)]
+    command: Action,
+}
+#[derive(Subcommand)]
+enum Action {
+    /// Write the starter policy, excluding existing history
+    Init,
+    /// Show effective rules
+    Policy,
+    /// Validate a message from stdin or a file
+    Validate {
+        #[arg(long)]
+        file: Option<PathBuf>,
+        #[arg(long)]
+        check_branch: bool,
+    },
+    /// Check a JSON array of proposed messages from stdin
+    Plan,
+    /// Check a branch (defaults to current), optionally create and switch
+    Branch {
+        name: Option<String>,
+        #[arg(long, requires = "name")]
+        create: bool,
+    },
+    /// Validate history and calculate the next local tag
+    Preview,
+    /// Create a local annotated tag for a reviewed preview
+    Release {
+        #[arg(long)]
+        tag: String,
+        #[arg(long)]
+        head: String,
+    },
+}
+
+fn git(args: &[&str]) -> Result<String> {
+    let output = Command::new("git").args(args).output()?;
+    ensure!(
+        output.status.success(),
+        "git {} failed: {}",
+        args[0],
+        String::from_utf8_lossy(&output.stderr).trim()
+    );
+    Ok(String::from_utf8(output.stdout)?
+        .trim_end_matches('\n')
+        .to_owned())
+}
+fn current() -> Result<String> {
+    git(&["symbolic-ref", "--short", "HEAD"])
+}
+fn check_branch(r: &Rules, name: &str) -> Result<()> {
+    r.check_branch(name)?;
+    git(&["check-ref-format", &format!("refs/heads/{name}")])?;
+    ensure!(!name.starts_with('-'), "invalid branch");
+    Ok(())
+}
+
+fn preview(r: &Rules, publish: Option<(String, String)>) -> Result<Value> {
+    let release = &r.policy.release;
+    let head = git(&["rev-parse", "HEAD"])?;
+    ensure!(
+        git(&["rev-parse", "--is-shallow-repository"])? == "false",
+        "fetch full history and tags first"
+    );
+    let mut version = stable(&release.initial)?;
+    let mut base = None;
+    for name in git(&["tag", "--merged", &head])?.lines() {
+        if let Some(cap) = r.tag.captures(name) {
+            let v = stable(&cap["version"])?;
+            if base.is_none() || v > version {
+                version = v;
+                base = Some(format!("refs/tags/{name}"))
+            }
+        }
+    }
+    if let Some(id) = &release.start_after {
+        ensure!(
+            matches!(id.len(), 40 | 64) && id.bytes().all(|b| b.is_ascii_hexdigit()),
+            "start_after requires a full commit ID"
+        );
+        git(&["merge-base", "--is-ancestor", id, &head])
+            .context("baseline must be an ancestor of HEAD")?;
+    }
+    let mut history = vec!["rev-list", "--reverse", "--no-merges", &head, "--not"];
+    history.extend(base.as_deref());
+    history.extend(release.start_after.as_deref());
+    let mut bump = Bump::None;
+    let mut commits = vec![];
+    let mut notes = String::new();
+    for id in git(&history)?.lines() {
+        let msg = git(&["show", "-s", "--format=%B", id])?;
+        let impact = r
+            .check(&msg)
+            .with_context(|| format!("invalid commit {id}"))?;
+        bump = bump.max(impact);
+        let title = msg.lines().next().unwrap();
+        commits.push(json!({"id":id,"title":title,"bump":impact}));
+        if release.changelog {
+            notes.push_str(&format!("- {title} ({})\n", &id[..8]))
+        }
+    }
+    let mut next = version.clone();
+    let inc = |n: u64| n.checked_add(1).context("version overflow");
+    match bump {
+        Bump::Major => {
+            next.major = inc(next.major)?;
+            next.minor = 0;
+            next.patch = 0
+        }
+        Bump::Minor => {
+            next.minor = inc(next.minor)?;
+            next.patch = 0
+        }
+        Bump::Patch => next.patch = inc(next.patch)?,
+        Bump::None => {}
+    }
+    let tag =
+        (bump != Bump::None).then(|| release.tag_format.replace("{version}", &next.to_string()));
+    if let Some(t) = &tag {
+        ensure!(!t.starts_with('-'), "invalid tag");
+        git(&["check-ref-format", &format!("refs/tags/{t}")])?;
+        ensure!(
+            git(&["tag", "--list", t])?.is_empty(),
+            "tag {t} already exists"
+        );
+    }
+    let created = publish.is_some();
+    if let Some((expected, id)) = publish {
+        ensure!(
+            tag.as_ref() == Some(&expected) && id == head,
+            "preview again and approve the current tag and HEAD"
+        );
+        ensure!(
+            current()? == r.policy.branch.main,
+            "release from {} only",
+            r.policy.branch.main
+        );
+        ensure!(
+            git(&["status", "--porcelain"])?.is_empty(),
+            "clean working tree required"
+        );
+        git(&[
+            "tag",
+            "-a",
+            "-m",
+            &format!("Release {expected}\n\n{notes}"),
+            &expected,
+            &head,
+        ])?;
+    }
+    Ok(
+        json!({"base":base,"start_after":release.start_after,"head":head,"current":version.to_string(),"next":next.to_string(),"tag":tag,"bump":bump,"commits":commits,"changelog":notes,"created":created}),
+    )
+}
+
+fn run(action: Action) -> Result<Value> {
+    let path = PathBuf::from(git(&["rev-parse", "--show-toplevel"])?).join("versioner.yaml");
+    if matches!(action, Action::Init) {
+        let mut yaml = include_str!("default.yaml").to_owned();
+        if let Ok(id) = git(&["rev-parse", "--verify", "HEAD"]) {
+            yaml += &format!("  start_after: {id}\n")
+        }
+        fs::File::create_new(&path)
+            .context("cannot create versioner.yaml")?
+            .write_all(yaml.as_bytes())?;
+        return Ok(json!({"created":path}));
+    }
+    let r = Rules::parse(
+        &fs::read_to_string(path).context("cannot read versioner.yaml, try versioner init")?,
+    )?;
+    match action {
+        Action::Init => unreachable!(),
+        Action::Policy => Ok(serde_json::to_value(r.policy)?),
+        Action::Validate {
+            file,
+            check_branch: branch,
+        } => {
+            if branch {
+                check_branch(&r, &current()?)?
+            }
+            let msg = match file {
+                Some(p) => fs::read_to_string(p)?,
+                None => io::read_to_string(io::stdin())?,
+            };
+            Ok(json!({"valid":true,"bump":r.check(&msg)?}))
+        }
+        Action::Plan => {
+            let messages: Vec<String> = serde_json::from_reader(io::stdin())?;
+            let impacts = messages
+                .iter()
+                .enumerate()
+                .map(|(i, m)| r.check(m).with_context(|| format!("message {}", i + 1)))
+                .collect::<Result<Vec<_>>>()?;
+            Ok(json!({"bumps":impacts,"bump":impacts.iter().max().unwrap_or(&Bump::None)}))
+        }
+        Action::Branch { name, create } => {
+            let name = match name {
+                Some(n) => n,
+                None => current()?,
+            };
+            check_branch(&r, &name)?;
+            if create {
+                git(&["switch", "-c", &name])?;
+            }
+            Ok(json!({"branch":name,"created":create}))
+        }
+        Action::Preview => preview(&r, None),
+        Action::Release { tag, head } => preview(&r, Some((tag, head))),
+    }
+}
+fn main() {
+    let cli = Cli::parse();
+    match run(cli.command) {
+        Ok(v) if cli.json => println!("{v}"),
+        Ok(v) => println!("{v:#}"),
+        Err(e) => {
+            if cli.json {
+                println!("{}", json!({"error":format!("{e:#}")}))
+            } else {
+                eprintln!("{e:#}")
+            }
+            std::process::exit(1)
+        }
+    }
+}

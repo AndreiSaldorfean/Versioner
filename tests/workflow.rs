@@ -1,0 +1,11 @@
+#[test]
+fn workflow() {
+    let result = std::process::Command::new("sh")
+        .arg("tests/workflow.sh")
+        .arg(env!("CARGO_BIN_EXE_versioner"))
+        .env("GIT_CONFIG_GLOBAL", "/dev/null")
+        .env("GIT_CONFIG_NOSYSTEM", "1")
+        .status()
+        .unwrap();
+    assert!(result.success());
+}

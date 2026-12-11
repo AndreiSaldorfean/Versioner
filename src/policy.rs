@@ -1,0 +1,155 @@
+use anyhow::{Context, Result, ensure};
+use regex::Regex;
+use semver::Version;
+use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
+
+macro_rules! policy_struct {
+ ($name:ident {$($field:ident:$ty:ty),*})=>{
+ #[derive(Serialize,Deserialize)]
+ #[serde(deny_unknown_fields)]
+ pub struct $name {$(pub $field:$ty),*}
+ }
+}
+policy_struct!(Policy {
+    schema: u8,
+    commit: Commit,
+    branch: Branch,
+    release: Release
+});
+policy_struct!(Commit {format:String,max_subject_length:usize,body:Body,scopes:Vec<String>,types:BTreeMap<String,Bump>});
+policy_struct!(Branch {
+    main: String,
+    format: String,
+    direct_commits: bool
+});
+policy_struct!(Release {initial:String,tag_format:String,changelog:bool,start_after:Option<String>});
+#[derive(Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "lowercase")]
+pub enum Body {
+    Required,
+    Optional,
+    Forbidden,
+}
+#[derive(Serialize, Deserialize, PartialEq, Eq, PartialOrd, Ord, Copy, Clone)]
+#[serde(rename_all = "lowercase")]
+pub enum Bump {
+    None,
+    Patch,
+    Minor,
+    Major,
+}
+
+pub struct Rules {
+    pub policy: Policy,
+    header: Regex,
+    branch: Regex,
+    pub tag: Regex,
+}
+
+fn template(format: &str, fields: &[(&str, &str)]) -> Result<Regex> {
+    ensure!(!format.contains(['\n', '\r']), "format must be one line");
+    let mut rest = format.to_owned();
+    let mut pattern = regex::escape(format);
+    for (key, value) in fields {
+        let token = format!("{{{key}}}");
+        ensure!(
+            format.matches(&token).count() == 1,
+            "expected one {token} in {format}"
+        );
+        rest = rest.replace(&token, "");
+        pattern = pattern.replace(&regex::escape(&token), &format!("(?P<{key}>{value})"));
+    }
+    ensure!(
+        !rest.contains(['{', '}']),
+        "unknown placeholder in {format}"
+    );
+    Ok(Regex::new(&format!(r"\A{pattern}\z"))?)
+}
+
+pub fn stable(s: &str) -> Result<Version> {
+    let v = Version::parse(s)?;
+    ensure!(
+        v.pre.is_empty() && v.build.is_empty(),
+        "expected stable X.Y.Z"
+    );
+    Ok(v)
+}
+
+impl Rules {
+    pub fn parse(yaml: &str) -> Result<Self> {
+        let policy: Policy = serde_yaml::from_str(yaml)?;
+        let c = &policy.commit;
+        ensure!(
+            policy.schema == 1 && c.max_subject_length > 0 && !c.types.is_empty(),
+            "expected schema 1, positive subject limit and commit types"
+        );
+        stable(&policy.release.initial)?;
+        let name = Regex::new("^[a-zA-Z0-9_-]+$")?;
+        ensure!(
+            c.types.keys().chain(&c.scopes).all(|s| name.is_match(s)),
+            "invalid type or scope name"
+        );
+        let types = c.types.keys().cloned().collect::<Vec<_>>().join("|");
+        let mut fields = vec![("type", types.as_str()), ("subject", r"\S(?:.*\S)?")];
+        let scopes = c.scopes.join("|");
+        if !scopes.is_empty() {
+            fields.push(("scope", &scopes));
+        }
+        let header = template(&c.format, &fields)?;
+        let branch = template(
+            &policy.branch.format,
+            &[
+                ("type", &types),
+                ("description", "[a-z0-9]+(?:-[a-z0-9]+)*"),
+            ],
+        )?;
+        let tag = template(
+            &policy.release.tag_format,
+            &[("version", r"[0-9]+\.[0-9]+\.[0-9]+")],
+        )?;
+        Ok(Self {
+            policy,
+            header,
+            branch,
+            tag,
+        })
+    }
+    pub fn check(&self, msg: &str) -> Result<Bump> {
+        let mut lines = msg.lines();
+        let header = lines.next().context("empty message")?;
+        let c = &self.policy.commit;
+        let caps = self.header.captures(header).with_context(|| {
+            format!(
+                "expected {} with configured type and scope, got {header:?}",
+                c.format
+            )
+        })?;
+        ensure!(
+            caps["subject"].chars().count() <= c.max_subject_length,
+            "subject exceeds {} characters",
+            c.max_subject_length
+        );
+        ensure!(
+            lines.next().unwrap_or("").trim().is_empty(),
+            "insert a blank line before the body"
+        );
+        let body = lines.any(|l| !l.trim().is_empty());
+        ensure!(body || c.body != Body::Required, "commit body required");
+        ensure!(!body || c.body != Body::Forbidden, "commit body forbidden");
+        Ok(c.types[&caps["type"]])
+    }
+    pub fn check_branch(&self, name: &str) -> Result<()> {
+        let b = &self.policy.branch;
+        if name == b.main {
+            ensure!(b.direct_commits, "direct commits to {name} disabled")
+        } else {
+            ensure!(
+                self.branch.is_match(name),
+                "expected {} with a lowercase kebab-case description",
+                b.format
+            )
+        }
+        Ok(())
+    }
+}

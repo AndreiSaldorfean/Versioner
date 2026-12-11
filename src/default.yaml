@@ -1,0 +1,24 @@
+schema: 1
+commit:
+  format: "{type}({scope}): {subject}"
+  max_subject_length: 72
+  body: required
+  scopes: [core, cli, tests, docs]
+  types:
+    feat: minor
+    fix: patch
+    perf: patch
+    breaking: major
+    refactor: none
+    test: none
+    docs: none
+    ci: none
+    chore: none
+branch:
+  main: main
+  format: "{type}/{description}"
+  direct_commits: false
+release:
+  initial: 0.0.0
+  tag_format: "v{version}"
+  changelog: true
