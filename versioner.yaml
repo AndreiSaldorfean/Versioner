@@ -19,6 +19,9 @@ branch:
   format: "{type}/{description}"
   direct_commits: false
 release:
+  strategy: manual
+  milestone: null
+  required_checks: []
   initial: 0.0.0
   tag_format: "v{version}"
   changelog: true

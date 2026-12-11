@@ -42,7 +42,26 @@ policy_struct!(Branch {
     format: String,
     direct_commits: bool
 });
-policy_struct!(Release {initial:String,tag_format:String,changelog:bool,start_after:Option<String>});
+#[derive(Serialize, Deserialize, PartialEq, Default)]
+#[serde(rename_all = "lowercase")]
+pub enum Strategy {
+    #[default]
+    Manual,
+    Milestone,
+}
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Release {
+    pub initial: String,
+    pub tag_format: String,
+    pub changelog: bool,
+    pub start_after: Option<String>,
+    #[serde(default)]
+    pub strategy: Strategy,
+    pub milestone: Option<u64>,
+    #[serde(default)]
+    pub required_checks: Vec<String>,
+}
 #[derive(Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "lowercase")]
 pub enum Body {
@@ -119,6 +138,19 @@ impl Rules {
             "expected schema 1, positive subject limit and commit types"
         );
         stable(&policy.release.initial)?;
+        ensure!(
+            policy.release.strategy != Strategy::Milestone
+                || policy.release.milestone.is_some_and(|n| n > 0),
+            "milestone strategy requires a positive GitHub milestone number"
+        );
+        ensure!(
+            policy
+                .release
+                .required_checks
+                .iter()
+                .all(|s| !s.trim().is_empty()),
+            "empty check name"
+        );
         let name = Regex::new("^[a-zA-Z0-9_-]+$")?;
         ensure!(
             c.types.keys().chain(&c.scopes).all(|s| name.is_match(s)),

@@ -95,6 +95,32 @@ git init -q -b main
 git config user.name Tester
 git config user.email test@example.org
 "$v" init
+sed -i 's/strategy: manual/strategy: milestone/; s/milestone: null/milestone: 7/; s/required_checks: \[\]/required_checks: [verify]/' versioner.yaml
+mkdir .git/mock
+export PATH="$PWD/.git/mock:$PATH"
+cat > .git/mock/gh <<'MOCK'
+#!/bin/sh
+set -eu
+test "$1 $2" = "api --paginate"
+case "$3" in
+  */milestones/7)
+    if [ "$MILESTONE" = offline ]; then exit 1; fi
+    echo '{"number":7,"title":"History","state":"open"}' ;;
+  */issues\?milestone=7*)
+    if [ "$MILESTONE" = empty ]; then echo '[]'; exit; fi
+    echo '[{"number":1,"title":"First task","state":"closed"},{"pull_request":{},"state":"open"}]'
+    printf '[{"number":2,"title":"Second task","state":"%s","labels":[{"name":"blocker"}]}]\n' "$MILESTONE" ;;
+  */commits/*/check-runs*)
+    sha=${3#*/commits/}
+    sha=${sha%%/*}
+    if [ "$CHECK" = stale ]; then sha=stale; fi
+    if [ "$CHECK" = missing ]; then echo '{"check_runs":[]}'; exit; fi
+    printf '{"check_runs":[{"name":"verify","head_sha":"%s","status":"completed","conclusion":"%s"}]}\n' "$sha" "$CHECK" ;;
+  *) exit 1 ;;
+esac
+MOCK
+chmod +x .git/mock/gh
+export CHECK=success MILESTONE=open
 git add versioner.yaml
 git commit -qm 'chore(core): initialize' -m 'Set up rules'
 git branch develop
@@ -119,16 +145,43 @@ git merge --abort
 merge_work develop feature/history
 reject git commit --allow-empty -m 'fix(core): direct' -m Why
 git switch -q main
+dev=$(git rev-parse develop)
+"$v" readiness --json | grep -q 'Unresolved blocker #2'
+reject "$v" branch release/0.1.0 --create
+MILESTONE=empty
+reject "$v" prepare --head "$dev" --tag v0.1.0
+MILESTONE=offline
+reject "$v" readiness
+MILESTONE=closed
+for CHECK in failure missing stale; do
+  reject "$v" prepare --head "$dev" --tag v0.1.0
+done
+CHECK=success
+"$v" readiness --json | grep -q '"completed":2'
+"$v" readiness --json | grep -q '"ready":true'
+reject "$v" prepare --head "$(git rev-parse main)" --tag v0.1.0
 reject "$v" branch release/1.0.0 --create
-"$v" branch release/0.1.0 --create
+"$v" prepare --head "$dev" --tag v0.1.0
 test "$(git rev-parse HEAD)" = "$(git rev-parse develop)"
 reject git commit --allow-empty -m 'feat(core): new change' -m Why
 git commit --allow-empty -m 'fix(core): stabilize' -m Why
+rc=$(git rev-parse HEAD)
+reject "$v" candidate --tag v0.1.0 --head "$dev" --number 1
+"$v" candidate --tag v0.1.0 --head "$rc" --number 1
+test "$(git rev-parse 'v0.1.0-rc.1^{}')" = "$rc"
+"$v" preview --json | grep -q '"tag":"v0.1.0"'
 merge_work main release/0.1.0
 reject "$v" release --head "$(git rev-parse HEAD)" --tag v0.1.0
 merge_work develop release/0.1.0
 git switch -q main
+MILESTONE=open
+reject "$v" release --head "$(git rev-parse HEAD)" --tag v0.1.0
+MILESTONE=closed
+CHECK=failure
+reject "$v" release --head "$(git rev-parse HEAD)" --tag v0.1.0
+CHECK=success
 "$v" release --head "$(git rev-parse HEAD)" --tag v0.1.0
+MILESTONE=open
 git switch -q develop
 "$v" branch hotfix/login --create
 test "$(git rev-parse HEAD)" = "$(git rev-parse main)"
@@ -136,6 +189,10 @@ reject git commit --allow-empty -m 'feat(core): new change' -m Why
 git commit --allow-empty -m 'fix(core): repair login' -m Why
 merge_work develop hotfix/login
 merge_work main hotfix/login
+CHECK=failure
+reject "$v" release --head "$(git rev-parse HEAD)" --tag v0.1.1
+CHECK=success
+"$v" readiness --current --json | grep -q '"strategy":"hotfix"'
 "$v" release --head "$(git rev-parse HEAD)" --tag v0.1.1
 git switch -q develop
 "$v" preview --json | grep -q '"current":"0.1.1"'

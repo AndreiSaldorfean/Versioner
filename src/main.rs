@@ -1,6 +1,7 @@
 mod gitflow;
 mod gui;
 mod policy;
+mod readiness;
 mod timeline;
 mod workflow;
 use anyhow::{Context, Result, ensure};
@@ -63,6 +64,29 @@ enum Action {
     },
     /// Validate history and calculate the next local tag
     Preview,
+    /// Assess develop, or the checked-out branch with --current
+    Readiness {
+        #[arg(long)]
+        current: bool,
+    },
+    /// Approve preparation of a local release branch from reviewed develop
+    Prepare {
+        #[arg(long)]
+        tag: String,
+        #[arg(long)]
+        head: String,
+        #[arg(long)]
+        issue: Option<u64>,
+    },
+    /// Create an annotated release candidate after reviewing the stable tag and HEAD
+    Candidate {
+        #[arg(long)]
+        tag: String,
+        #[arg(long)]
+        head: String,
+        #[arg(long)]
+        number: u32,
+    },
     /// Create a local annotated tag for a reviewed preview
     Release {
         #[arg(long)]
@@ -189,6 +213,18 @@ fn preview_at(r: &Rules, publish: Option<(String, String)>, head: String) -> Res
         if r.gitflow() {
             gitflow::before_tag(&head)?;
         }
+        let hotfix = r.gitflow() && readiness::is_hotfix(r, &head)?;
+        readiness::require(&readiness::assess(
+            r,
+            json!({"head":head,"tag":tag,"bump":bump}),
+            hotfix,
+        )?)?;
+        ensure!(
+            git(&["rev-parse", "HEAD"])? == head
+                && current()? == r.policy.branch.main
+                && git(&["status", "--porcelain"])?.is_empty(),
+            "repository changed during checks"
+        );
         git(&[
             "tag",
             "-a",
@@ -299,14 +335,15 @@ fn run(action: Action) -> Result<Value> {
                             .with_context(|| format!("missing local {base} branch"))?;
                         if name.starts_with("release/") {
                             let expected = &r.branch.captures(&name).unwrap()["description"];
-                            let info =
-                                preview_at(&r, None, git(&["rev-parse", "refs/heads/develop"])?)?;
+                            let info = readiness::inspect(&r, false)?;
+                            readiness::require(&info)?;
                             ensure!(
-                                info["tag"].is_string() && info["next"] == expected,
-                                "release must match develop preview (next {}, tag {})",
-                                info["next"],
-                                info["tag"]
+                                info["next"] == expected,
+                                "release must match develop preview (next {})",
+                                info["next"]
                             );
+                            readiness::switch(&r, &name, base, info["head"].as_str().unwrap())?;
+                            return Ok(json!({"branch":name,"created":true,"ticket":ticket}));
                         }
                     }
                     git(&["switch", "-c", &name, &format!("refs/heads/{base}")])?;
@@ -316,7 +353,10 @@ fn run(action: Action) -> Result<Value> {
             }
             Ok(json!({"branch":name,"created":create,"ticket":ticket}))
         }
+        Action::Readiness { current } => readiness::inspect(&r, current),
+        Action::Prepare { tag, head, issue } => readiness::prepare(&r, &tag, &head, issue),
         Action::Preview => preview(&r, None),
+        Action::Candidate { tag, head, number } => readiness::candidate(&r, &tag, &head, number),
         Action::Release { tag, head } => preview(&r, Some((tag, head))),
     }
 }
