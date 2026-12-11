@@ -246,14 +246,17 @@ fn preview_at(r: &Rules, publish: Option<(String, String)>, head: String) -> Res
 fn run(action: Action) -> Result<Value> {
     let path = PathBuf::from(git(&["rev-parse", "--show-toplevel"])?).join("versioner.yaml");
     if let Action::Init { guided } = action {
-        let mut yaml = include_str!("default.yaml").to_owned();
+        let mut template: serde_yaml::Value = serde_yaml::from_str(include_str!("default.yaml"))?;
         if let Ok(id) = git(&["rev-parse", "--verify", "HEAD"]) {
-            yaml = yaml.replace("release:\n", &format!("release:\n  start_after: {id}\n"))
+            template["release"]["start_after"] = id.into();
         }
-        if guided {
-            // Guided setup also supports the custom workflow used by older policies.
-            yaml = workflow::setup(yaml.replace("gitflow: true", "gitflow: false"))?;
-        }
+        let yaml = if guided {
+            template["workflow"]["gitflow"] = false.into();
+            workflow::setup(serde_yaml::to_string(&template)?)?
+        } else {
+            serde_yaml::to_string(&template)?
+        };
+        Rules::parse(&yaml).context("invalid starter policy")?;
         fs::File::create_new(&path)
             .context("cannot create versioner.yaml")?
             .write_all(yaml.as_bytes())?;

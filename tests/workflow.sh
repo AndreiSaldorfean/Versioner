@@ -15,6 +15,10 @@ git tag v1.2.3
 git commit -qm legacy2 --allow-empty
 "$v" init
 reject "$v" init
+# Initialization on existing history must preserve the nested release route.
+"$v" policy --json | grep -q '"release":{"from":"develop","merge_into":\["main","develop"\]}'
+test "$(grep -c start_after versioner.yaml)" = 1
+"$v" preview --json | grep -Fq '"start_after":"'$(git rev-parse HEAD)'"'
 # Exercise a legacy policy without a workflow section.
 sed -i '/^workflow:/,$d' versioner.yaml
 reject "$v" branch main
@@ -50,6 +54,7 @@ cd guided
 git init -q -b master
 git config user.name Tester
 git config user.email test@example.org
+git commit --allow-empty -qm 'Existing project'
 printf 'master\ndev\ny\nsquash\n' | "$v" init --guided
 git add versioner.yaml
 git commit -qm setup
