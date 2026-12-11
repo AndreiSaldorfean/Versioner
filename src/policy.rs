@@ -13,9 +13,9 @@ macro_rules! policy_struct {
 }
 policy_struct!(Policy {
     schema: u8,
-    commit: Commit,
-    branch: Branch,
     workflow: Option<Workflow>,
+    branch: Branch,
+    commit: Commit,
     release: Release
 });
 #[derive(Serialize, Deserialize)]
@@ -26,6 +26,8 @@ pub struct Workflow {
     pub merge: Method,
     #[serde(default)]
     pub gitflow: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub routes: Option<crate::gitflow::Routes>,
 }
 #[derive(Serialize, Deserialize, PartialEq, Clone, clap::ValueEnum)]
 #[serde(rename_all = "lowercase")]
@@ -110,7 +112,7 @@ impl Rules {
     }
 
     pub fn parse(yaml: &str) -> Result<Self> {
-        let policy: Policy = serde_yaml::from_str(yaml)?;
+        let mut policy: Policy = serde_yaml::from_str(yaml)?;
         let c = &policy.commit;
         ensure!(
             policy.schema == 1 && c.max_subject_length > 0 && !c.types.is_empty(),
@@ -133,7 +135,11 @@ impl Rules {
             ("type", types.as_str()),
             ("description", "[a-z0-9]+(?:-[a-z0-9]+)*"),
         ];
-        if let Some(w) = &policy.workflow {
+        if let Some(w) = &mut policy.workflow {
+            ensure!(
+                w.gitflow || w.routes.is_none(),
+                "workflow.routes requires Gitflow"
+            );
             ensure!(
                 !policy.branch.direct_commits,
                 "workflow requires direct_commits: false"
@@ -143,6 +149,12 @@ impl Rules {
                 "integration and main must differ"
             );
             if w.gitflow {
+                let expected = crate::gitflow::routes();
+                ensure!(
+                    w.routes.as_ref().is_none_or(|routes| routes == &expected),
+                    "workflow.routes conflicts with Gitflow. Check feature, release and hotfix origins and merge targets."
+                );
+                w.routes = Some(expected);
                 ensure!(
                     policy.branch.main == "main"
                         && w.integration.as_deref() == Some("develop")

@@ -28,3 +28,13 @@ workflow:
   integration: develop
   tickets: false
   merge: merge
+  routes:
+    feature:
+      from: develop
+      merge_into: [develop]
+    release:
+      from: develop
+      merge_into: [main, develop]
+    hotfix:
+      from: main
+      merge_into: [main, develop]

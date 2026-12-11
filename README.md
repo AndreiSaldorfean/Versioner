@@ -82,6 +82,15 @@ enabling the hook. Select a work type in the desktop workflow view to see its ro
 | release/1.2.0 | develop | main and develop |
 | hotfix/login | main | main and develop |
 
+The desktop timeline reads left to right. Filled dots show work and hollow
+circles show merges. Select Feature, Release or Hotfix to highlight a path.
+Version labels illustrate the configured tag format using sample versions.
+
+In YAML, each entry in `workflow.routes` declares a starting branch (`from`)
+and all required destinations (`merge_into`). Gitflow validates these against
+the table above. Older Gitflow files without routes use the same defaults.
+The editor and `versioner policy --json` expand them automatically.
+
 When tickets are enabled, include the issue number, e.g. `feature/42-history`,
 `release/43-1.2.0` or `hotfix/44-login`. Use `versioner ticket` for a draft.
 Only `--create` posts it. Keep the issue open through the last merge.

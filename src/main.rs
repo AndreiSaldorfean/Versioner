@@ -1,6 +1,7 @@
 mod gitflow;
 mod gui;
 mod policy;
+mod timeline;
 mod workflow;
 use anyhow::{Context, Result, ensure};
 use clap::{Parser, Subcommand};

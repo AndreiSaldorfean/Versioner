@@ -1,6 +1,28 @@
 use super::*;
 use policy::Method;
 
+#[derive(serde::Serialize, serde::Deserialize, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct Route {
+    from: String,
+    merge_into: Vec<String>,
+}
+pub type Routes = std::collections::BTreeMap<String, Route>;
+pub fn routes() -> Routes {
+    ["feature", "release", "hotfix"]
+        .into_iter()
+        .map(|kind| {
+            let p = path(&format!("{kind}/")).unwrap();
+            (
+                kind.to_owned(),
+                Route {
+                    from: p.origin.into(),
+                    merge_into: p.destinations.iter().map(|s| s.to_string()).collect(),
+                },
+            )
+        })
+        .collect()
+}
 pub struct Path {
     pub origin: &'static str,
     pub destinations: &'static [&'static str],
@@ -71,5 +93,21 @@ pub fn before_tag(head: &str) -> Result<()> {
         .context("main must end in a release or hotfix merge")?;
     git(&["merge-base", "--is-ancestor", &second, "refs/heads/develop"])
         .context("merge the same change into develop before tagging")?;
+    Ok(())
+}
+
+#[test]
+fn explicit_routes_match_legacy_gitflow() -> Result<()> {
+    let yaml = include_str!("default.yaml");
+    let legacy = yaml.split_once("  routes:").unwrap().0;
+    let normalized = Rules::parse(legacy)?.policy;
+    let serialized = serde_yaml::to_string(&normalized)?;
+    assert!(serialized.contains("merge_into:"));
+    assert_eq!(
+        serde_json::to_value(Rules::parse(&serialized)?.policy)?,
+        serde_json::to_value(Rules::parse(yaml)?.policy)?
+    );
+    assert!(Rules::parse(&yaml.replace("from: main", "from: develop")).is_err());
+    assert!(Rules::parse(&yaml.replace("[main, develop]", "[main]")).is_err());
     Ok(())
 }

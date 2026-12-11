@@ -127,6 +127,7 @@ impl Editor {
                 p.branch.direct_commits = false;
                 p.workflow = Some(Workflow {
                     gitflow: false,
+                    routes: None,
                     integration: None,
                     tickets: false,
                     merge: Method::Squash,
@@ -148,12 +149,14 @@ impl Editor {
         if ui
             .checkbox(&mut w.gitflow, "Gitflow  /  main + develop")
             .changed()
-            && w.gitflow
         {
-            p.branch.main = "main".into();
-            w.integration = Some("develop".into());
-            w.merge = Method::Merge;
-            self.focus = 0;
+            w.routes = w.gitflow.then(gitflow::routes);
+            if w.gitflow {
+                p.branch.main = "main".into();
+                w.integration = Some("develop".into());
+                w.merge = Method::Merge;
+                self.focus = 0;
+            }
         }
         if w.gitflow {
             ui.checkbox(&mut w.tickets, "Require an open GitHub issue");
@@ -163,39 +166,33 @@ impl Editor {
                 "{type}/{description}"
             }
             .into();
-            ui.label("Protected branches    main   /   develop");
-            ui.horizontal(|ui| {
-                for (i, label) in ["Feature", "Release", "Hotfix"].iter().enumerate() {
-                    ui.selectable_value(&mut self.focus, i, *label);
-                }
-            });
+            super::timeline::show(ui, &mut self.focus, &p.release.tag_format);
             let kind = ["feature", "release", "hotfix"][self.focus];
             let desc = ["history", "1.2.0", "repair-login"][self.focus];
             let name = format!("{kind}/{}{desc}", if w.tickets { "42-" } else { "" });
             let route = gitflow::path(&name).unwrap();
-            panel().show(ui, |ui| {
-                ui.set_width(ui.available_width());
-                for (label, text) in [
-                    ("START FROM", route.origin),
-                    ("WORK BRANCH", &name),
-                    ("MERGE INTO", &route.destinations.join("  +  ")),
-                ] {
-                    ui.label(R::new(label).small().color(MINT));
-                    ui.monospace(text);
-                }
-                if ui.button("Copy example command").clicked() {
+            ui.horizontal_wrapped(|ui| {
+                ui.label(R::new(&name).monospace().color(MINT));
+                if ui
+                    .small_button("Copy command")
+                    .on_hover_text("Copy the example branch creation command")
+                    .clicked()
+                {
                     ui.ctx()
                         .copy_text(format!("versioner branch {name} --create"));
                 }
             });
-            ui.label(
-                [
-                    "Build features on develop-based branches. Merge back into develop.",
-                    "Stabilize a version. Merge into main and develop before tagging main.",
-                    "Patch production from main. Merge into main and develop before tagging main.",
-                ][self.focus],
+            ui.label(format!(
+                "Start from {}. Merge into {}.",
+                route.origin,
+                route.destinations.join(" and ")
+            ));
+            if self.focus != 0 {
+                ui.label("After both merges, tag the version on main.");
+            }
+            ui.small(
+                "Local checks require the commit-msg hook. Protect main and develop on GitHub.",
             );
-            ui.small("Use merge commits. Install the commit-msg hook for local enforcement and protect both branches on GitHub.");
             return;
         }
         ui.add_space(6.);
