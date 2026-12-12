@@ -65,6 +65,10 @@ pub struct Release {
     pub milestone: Option<u64>,
     #[serde(default)]
     pub required_checks: Vec<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub package: Option<crate::package::Package>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub assets: Option<crate::assets::Recipe>,
 }
 #[derive(Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "lowercase")]
@@ -142,6 +146,12 @@ impl Rules {
             "expected schema 1, positive subject limit and commit types"
         );
         stable(&policy.release.initial)?;
+        if let Some(recipe) = &policy.release.assets {
+            recipe.validate()?;
+        }
+        if let Some(pkg) = &policy.release.package {
+            pkg.validate()?;
+        }
         ensure!(
             policy.release.strategy != Strategy::Milestone
                 || policy.release.milestone.is_some_and(|n| n > 0),
