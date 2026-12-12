@@ -1,0 +1,19 @@
+name: Versioner task
+description: Describe an outcome and how to verify it. Use a short action title.
+body:
+  - type: textarea
+    id: goal
+    attributes:
+      label: Goal
+      description: What should change and why?
+      placeholder: Show recent releases so users can compare versions.
+    validations:
+      required: true
+  - type: textarea
+    id: acceptance
+    attributes:
+      label: Acceptance criteria
+      description: What observable result proves the work is done?
+      placeholder: The latest five tags appear newest first.
+    validations:
+      required: true
