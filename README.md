@@ -5,6 +5,24 @@ See [GitHub integration](GITHUB.md) for issue-linked branches, PRs and closure.
 Versioner gives people and coding agents the same Git rules through a Rust CLI.
 Edit [versioner.yaml](versioner.yaml) to change the rules. No model or API key is required.
 
+## Install on Linux x86-64
+
+With GitHub CLI installed, download and verify the release in a fresh directory.
+
+```sh
+(
+  set -e
+  cd "$(mktemp -d)"
+  gh release download v0.3.0 -R AndreiSaldorfean/Versioner -p versioner-linux-x86_64.tar.gz -p SHA256SUMS
+  sha256sum -c SHA256SUMS
+  tar -xzf versioner-linux-x86_64.tar.gz versioner
+  install -Dm755 versioner "$HOME/.local/bin/versioner"
+)
+```
+
+Ensure `~/.local/bin` is on your PATH. Check `versioner --version` and run
+`versioner gui --package` inside a configured repository.
+
 ## Try it
 
 With Git and a current stable Rust toolchain installed, run these commands from this checkout.
