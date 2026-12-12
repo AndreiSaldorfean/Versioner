@@ -1,6 +1,6 @@
 [package]
 name = "versioner"
-version = "0.2.0"
+version = "0.3.0"
 edition = "2024"
 
 [dependencies]
@@ -12,3 +12,6 @@ serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 serde_yaml = "0.9"
 eframe = { version = "0.38", default-features = false, features = ["default_fonts", "glow", "x11", "wayland"] }
+zip = { version = "2.4", default-features = false, features = ["deflate-miniz"] }
+tempfile = "3"
+shlex = "2"

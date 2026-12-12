@@ -5,6 +5,24 @@ See [GitHub integration](GITHUB.md) for issue-linked branches, PRs and closure.
 Versioner gives people and coding agents the same Git rules through a Rust CLI.
 Edit [versioner.yaml](versioner.yaml) to change the rules. No model or API key is required.
 
+## Install on Linux x86-64
+
+With GitHub CLI installed, download and verify the release in a fresh directory.
+
+```sh
+(
+  set -e
+  cd "$(mktemp -d)"
+  gh release download v0.3.0 -R AndreiSaldorfean/Versioner -p versioner-linux-x86_64.tar.gz -p SHA256SUMS
+  sha256sum -c SHA256SUMS
+  tar -xzf versioner-linux-x86_64.tar.gz versioner
+  install -Dm755 versioner "$HOME/.local/bin/versioner"
+)
+```
+
+Ensure `~/.local/bin` is on your PATH. Check `versioner --version` and run
+`versioner gui --package` inside a configured repository.
+
 ## Try it
 
 With Git and a current stable Rust toolchain installed, run these commands from this checkout.
@@ -116,6 +134,42 @@ network for readiness. Ticket enforcement remains independent.
    `versioner release --tag "$REVIEWED_TAG" --head "$MAIN_SHA"`. This creates
    a local annotated tag and rechecks the configured requirements. The CLI
    cannot establish who approved a command. Tag pushes need separate approval.
+
+### Standalone release files
+
+Use **Release package** (`versioner gui --package`) or add `assets` under the
+existing `release` key in versioner.yaml. Save and commit before tagging.
+For a tracked PDF alone, use `assets: {files: [docs/manual.pdf]}`.
+A project with a header generator can use the following recipe.
+
+```yaml
+release:
+  # Keep your version settings here.
+  assets:
+    files: [dist/libobd2.h]
+    build:
+      - python3 scripts/amalgamate.py -o dist/libobd2.h --version {version}
+    check:
+      - gcc -std=c99 -Wall -Wextra -Werror -x c -fsyntax-only dist/libobd2.h
+      - gcc -std=c99 -Wall -Wextra -Werror -DLIBOBD2_IMPLEMENTATION -x c -fsyntax-only dist/libobd2.h
+```
+
+These example checks test syntax. Add a project script for linking or runtime
+tests. Commands use quoted arguments and run directly, without shell expansion.
+The project supplies the scripts and the build machine supplies the tools.
+
+1. Preview with `versioner assets --tag v1.2.3 --json`. Review the tagged
+   commands and scripts. They run with your account's permissions.
+2. After approval, run `versioner assets --tag v1.2.3 --build --head SHA --output artifacts --json`
+   with the full preview SHA. Versioner checks out that commit in a temporary
+   clone, runs builds then checks, and exports nonempty files by basename into
+   a new directory. The clone excludes local changes and untracked inputs.
+3. On failure, stop. After success, review the returned paths. With separate
+   upload approval, attach them to the intended GitHub draft, for example
+   `gh release upload v1.2.3 artifacts/libobd2.h`. Publication is separate.
+
+The optional ZIP control bundles local paths independently. It can include
+ignored build products. Review the file list before building.
 
 ### Packages and publication
 
