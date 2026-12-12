@@ -20,6 +20,7 @@ pub fn configure(path: &std::path::Path, original: String) -> Result<Value> {
     eprintln!("{updated}");
     let write = yes("Replace versioner.yaml with this preview? Comments will be lost [y/N]")?;
     if write {
+        Rules::parse(&updated)?;
         ensure!(
             fs::read_to_string(path)? == original,
             "policy changed during setup"
@@ -33,6 +34,9 @@ pub fn setup(mut yaml: String) -> Result<String> {
     let mut p: serde_yaml::Value = serde_yaml::from_str(&yaml)?;
     if p["workflow"]["gitflow"].as_bool() == Some(true) {
         p["workflow"]["tickets"] = yes("Require open GitHub issues via gh? [y/N]")?.into();
+        if p["workflow"]["tickets"] == false {
+            p["github"] = serde_yaml::Value::Null;
+        }
         p["branch"]["format"] = if p["workflow"]["tickets"] == true {
             "{type}/{issue}-{description}"
         } else {
@@ -51,6 +55,9 @@ pub fn setup(mut yaml: String) -> Result<String> {
     p["branch"]["direct_commits"] = false.into();
     if !main.is_empty() {
         p["branch"]["main"] = main.into()
+    }
+    if !tickets {
+        p["github"] = serde_yaml::Value::Null;
     }
     if !tickets
         && p["branch"]["format"]
@@ -108,6 +115,10 @@ pub fn issue(r: &Rules, name: &str) -> Result<Value> {
     }
     let caps = r.branch.captures(name).context("expected ticket branch")?;
     let id = &caps["issue"];
+    issue_by_number(r, id)
+}
+
+pub fn issue_by_number(r: &Rules, id: &str) -> Result<Value> {
     let data: Value = serde_json::from_str(&gh(&[
         "api",
         &format!("repos/{{owner}}/{{repo}}/issues/{id}"),
@@ -116,6 +127,16 @@ pub fn issue(r: &Rules, name: &str) -> Result<Value> {
         data["state"] == "open" && data.get("pull_request").is_none(),
         "#{id} must be an open issue"
     );
+    if r.policy
+        .github
+        .as_ref()
+        .is_some_and(|g| g.require_milestone)
+    {
+        ensure!(
+            data["milestone"]["number"].is_u64(),
+            "#{id} needs a milestone"
+        );
+    }
     let title = data["title"].as_str().unwrap_or_default();
     let body = data["body"]
         .as_str()
@@ -136,7 +157,9 @@ pub fn issue(r: &Rules, name: &str) -> Result<Value> {
             && clear(criteria.trim().trim_start_matches("- [ ] ")),
         "provide a descriptive title, goal and acceptance criteria"
     );
-    Ok(json!({"number":id,"title":title,"body":body}))
+    Ok(
+        json!({"number":id,"title":title,"body":body,"milestone":data["milestone"]["number"],"url":data["html_url"]}),
+    )
 }
 
 #[derive(clap::Args)]
@@ -147,6 +170,8 @@ pub struct Ticket {
     pub(crate) goal: Option<String>,
     #[arg(long)]
     pub(crate) acceptance: Option<String>,
+    #[arg(long)]
+    pub(crate) milestone: Option<u64>,
     /// Submit to the current GitHub repository
     #[arg(long)]
     pub(crate) create: bool,
@@ -169,13 +194,25 @@ impl Ticket {
         let acceptance = field(self.acceptance, "How can we verify it?")?;
         let body = format!("## Goal\n{goal}\n\n## Acceptance criteria\n- [ ] {acceptance}");
         let url = if self.create {
-            Some(gh(&[
-                "issue", "create", "--title", &title, "--body", &body,
-            ])?)
+            let mut args = vec!["issue", "create", "--title", &title, "--body", &body];
+            let milestone;
+            if let Some(id) = self.milestone {
+                let info: Value = serde_json::from_str(&gh(&[
+                    "api",
+                    &format!("repos/{{owner}}/{{repo}}/milestones/{id}"),
+                ])?)?;
+                ensure!(info["state"] == "open", "select an open milestone");
+                milestone = info["title"]
+                    .as_str()
+                    .context("missing milestone title")?
+                    .to_owned();
+                args.extend(["--milestone", &milestone]);
+            }
+            Some(gh(&args)?)
         } else {
             None
         };
-        Ok(json!({"title":title,"body":body,"url":url}))
+        Ok(json!({"title":title,"body":body,"url":url,"milestone":self.milestone}))
     }
 }
 

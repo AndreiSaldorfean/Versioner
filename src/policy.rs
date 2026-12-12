@@ -11,13 +11,17 @@ macro_rules! policy_struct {
  pub struct $name {$(pub $field:$ty),*}
  }
 }
-policy_struct!(Policy {
-    schema: u8,
-    workflow: Option<Workflow>,
-    branch: Branch,
-    commit: Commit,
-    release: Release
-});
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Policy {
+    pub schema: u8,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub github: Option<crate::github::Settings>,
+    pub workflow: Option<Workflow>,
+    pub branch: Branch,
+    pub commit: Commit,
+    pub release: Release,
+}
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Workflow {
@@ -205,6 +209,23 @@ impl Rules {
             if w.tickets {
                 branch_fields.push(("issue", "[1-9][0-9]*"));
             }
+        }
+        if let Some(g) = &policy.github {
+            ensure!(
+                policy.workflow.as_ref().is_some_and(|w| w.tickets),
+                "GitHub integration needs issue numbers in the branch pattern. Enable workflow.tickets."
+            );
+            ensure!(
+                !g.reference_issue || c.body != Body::Forbidden,
+                "issue references require commit bodies"
+            );
+            ensure!(
+                !matches!(
+                    g.close_on,
+                    crate::github::Close::Release | crate::github::Close::MainMerge
+                ) || policy.release.strategy != Strategy::Milestone,
+                "delayed issue closure would block milestone readiness"
+            );
         }
         let branch = template(&policy.branch.format, &branch_fields)?;
         let tag = template(

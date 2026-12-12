@@ -1,4 +1,5 @@
 mod gitflow;
+mod github;
 mod gui;
 mod policy;
 mod readiness;
@@ -25,11 +26,48 @@ struct Cli {
 }
 #[derive(Subcommand)]
 enum Action {
+    /// Plan issue work. Use --apply to create and check out the branch
+    Start(github::Start),
+    /// Show native GitHub issue links and repair guidance
+    Links {
+        issue: u64,
+        /// Create a missing remote link for the current unpublished branch
+        #[arg(long)]
+        repair: bool,
+    },
+    /// Validate a Git commit-msg hook file and append the configured reference
+    Hook { file: PathBuf },
+    /// Validate and commit only staged changes. Omit -m to read stdin
+    Commit {
+        #[arg(short, long)]
+        message: Option<String>,
+        #[arg(long)]
+        dry_run: bool,
+    },
+    /// Preview a PR for the current branch. Never pushes
+    Finish {
+        #[arg(long)]
+        base: Option<String>,
+        #[arg(long)]
+        create: bool,
+    },
+    /// Evaluate issue closure for a merged GitHub PR
+    Sync(github::Sync),
+    /// Check the published release milestone and optionally close it
+    CloseMilestone {
+        #[arg(long)]
+        tag: String,
+        #[arg(long)]
+        apply: bool,
+    },
     /// Open the desktop policy editor
     Gui {
         /// Open the release dashboard directly
         #[arg(long)]
         releases: bool,
+        /// Open GitHub integration directly
+        #[arg(long, conflicts_with = "releases")]
+        github: bool,
     },
     /// Write the starter policy, excluding existing history
     Init {
@@ -65,6 +103,9 @@ enum Action {
         name: Option<String>,
         #[arg(long, requires = "name")]
         create: bool,
+        /// Create a linked GitHub branch before checkout
+        #[arg(long, requires = "create")]
+        remote: bool,
     },
     /// Validate history and calculate the next local tag
     Preview,
@@ -169,9 +210,14 @@ fn preview_at(r: &Rules, publish: Option<(String, String)>, head: String) -> Res
             .with_context(|| format!("invalid commit {id}"))?;
         bump = bump.max(impact);
         let title = msg.lines().next().unwrap();
-        commits.push(json!({"id":id,"title":title,"bump":impact}));
+        let refs: std::collections::BTreeSet<_> = msg
+            .lines()
+            .filter_map(|line| line.trim().strip_prefix("Refs #")?.parse::<u64>().ok())
+            .collect();
+        commits.push(json!({"id":id,"title":title,"bump":impact,"issues":refs}));
         if release.changelog {
-            notes.push_str(&format!("- {title} ({})\n", &id[..8]))
+            let links = refs.iter().map(|n| format!(" #{n}")).collect::<String>();
+            notes.push_str(&format!("- {title}{links} ({})\n", &id[..8]))
         }
     }
     let mut next = version.clone();
@@ -269,7 +315,43 @@ fn run(action: Action) -> Result<Value> {
     }
     let r = Rules::parse(&yaml)?;
     match action {
-        Action::Gui { releases } => gui::open(path, yaml, r, releases),
+        Action::Start(args) => args.run(&r),
+        Action::Links { issue, repair } => {
+            if repair {
+                github::repair(&r, issue)
+            } else {
+                github::links(issue)
+            }
+        }
+        Action::Hook { file } => {
+            let branch = current()?;
+            if r.gitflow() && matches!(branch.as_str(), "main" | "develop") {
+                gitflow::merge(&r, &branch)?;
+                return Ok(json!({"valid":true,"merge":true}));
+            }
+            check_branch(&r, &branch)?;
+            let msg = io::read_to_string(io::stdin())?;
+            let updated = github::message(&r, &branch, &msg)?;
+            if updated != msg.trim_end() {
+                fs::OpenOptions::new()
+                    .append(true)
+                    .open(file)?
+                    .write_all(&updated.as_bytes()[msg.trim_end().len()..])?;
+            }
+            Ok(json!({"valid":true}))
+        }
+        Action::Commit { message, dry_run } => github::commit(
+            &r,
+            match message {
+                Some(m) => m,
+                None => io::read_to_string(io::stdin())?,
+            },
+            dry_run,
+        ),
+        Action::Finish { base, create } => github::finish(&r, base, create),
+        Action::Sync(args) => args.run(&r),
+        Action::CloseMilestone { tag, apply } => github::close_milestone(&r, &tag, apply),
+        Action::Gui { releases, github } => gui::open(path, yaml, r, releases, github),
         Action::Configure | Action::Init { .. } => unreachable!(),
         Action::Ticket(t) => t.run(),
         Action::Route {
@@ -320,13 +402,36 @@ fn run(action: Action) -> Result<Value> {
                 .collect::<Result<Vec<_>>>()?;
             Ok(json!({"bumps":impacts,"bump":impacts.iter().max().unwrap_or(&Bump::None)}))
         }
-        Action::Branch { name, create } => {
+        Action::Branch {
+            name,
+            create,
+            remote,
+        } => {
             let name = match name {
                 Some(n) => n,
                 None => current()?,
             };
             let ticket = check_branch(&r, &name)?;
+            if remote {
+                ensure!(
+                    r.policy.github.as_ref().is_some_and(|g| g.link_branches),
+                    "enable GitHub branch linking first"
+                );
+                let parts = r.branch.captures(&name).context("invalid branch")?;
+                return github::Start {
+                    issue: parts["issue"].parse()?,
+                    kind: Some(parts["type"].to_string()),
+                    slug: Some(parts["description"].to_string()),
+                    apply: true,
+                }
+                .run(&r);
+            }
             if create {
+                ensure!(
+                    !r.policy.github.as_ref().is_some_and(|g| g.link_branches)
+                        || (r.gitflow() && name.starts_with("release/")),
+                    "use versioner start ISSUE --apply to create a linked branch"
+                );
                 if r.policy.workflow.is_some() {
                     let base = if r.gitflow() {
                         gitflow::path(&name)?.origin

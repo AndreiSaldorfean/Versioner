@@ -1,3 +1,4 @@
+mod integration;
 mod releases;
 use super::*;
 use eframe::egui::{self, Button, Color32 as C, Frame, Panel, RichText as R, ScrollArea, Ui};
@@ -10,7 +11,7 @@ const CARD: C = C::from_rgb(30, 40, 55);
 const PAGES: [&str; 5] = [
     "Git workflow",
     "Commit rules",
-    "GitHub issues",
+    "GitHub integration",
     "Releases",
     "Agent guide",
 ];
@@ -28,6 +29,7 @@ struct Editor {
     save: bool,
     check_tests: bool,
     review: bool,
+    integration: integration::Integration,
     dashboard: releases::Dashboard,
     output: String,
     notice: String,
@@ -39,9 +41,21 @@ struct App {
     policy: Policy,
     editor: Editor,
 }
-pub fn open(path: PathBuf, original: String, r: Rules, releases: bool) -> Result<Value> {
+pub fn open(
+    path: PathBuf,
+    original: String,
+    r: Rules,
+    releases: bool,
+    github: bool,
+) -> Result<Value> {
     let editor = Editor {
-        page: if releases { 3 } else { 0 },
+        page: if releases {
+            3
+        } else if github {
+            2
+        } else {
+            0
+        },
         scopes: r.policy.commit.scopes.join(", "),
         review: true,
         dashboard: releases::Dashboard::new(&r.policy),
@@ -137,6 +151,7 @@ impl Editor {
                     merge: Method::Squash,
                 })
             } else {
+                p.github = None;
                 p.workflow = None;
                 p.branch.format = p.branch.format.replace("{issue}-", "");
             }
@@ -164,6 +179,9 @@ impl Editor {
         }
         if w.gitflow {
             ui.checkbox(&mut w.tickets, "Require an open GitHub issue");
+            if !w.tickets {
+                p.github = None;
+            }
             p.branch.format = if w.tickets {
                 "{type}/{issue}-{description}"
             } else {
@@ -182,8 +200,12 @@ impl Editor {
                     .on_hover_text("Copy the example branch creation command")
                     .clicked()
                 {
-                    ui.ctx()
-                        .copy_text(format!("versioner branch {name} --create"));
+                    let cmd = if p.github.is_some() && self.focus != 1 {
+                        format!("versioner start 42 --kind {kind} --slug {desc} --apply")
+                    } else {
+                        format!("versioner branch {name} --create")
+                    };
+                    ui.ctx().copy_text(cmd);
                 }
             });
             ui.label(format!(
@@ -271,6 +293,9 @@ impl Editor {
             .checkbox(&mut w.tickets, "Require an open GitHub issue")
             .changed()
         {
+            if !w.tickets {
+                p.github = None;
+            }
             p.branch.format = if w.tickets {
                 "{type}/{issue}-{description}"
             } else {
@@ -363,10 +388,24 @@ impl Editor {
         field(ui, "Action title", &mut self.title);
         field(ui, "Goal", &mut self.goal);
         field(ui, "Acceptance criteria", &mut self.criteria);
+        field(
+            ui,
+            "Milestone number (optional)",
+            &mut self.integration.milestone,
+        );
+        let milestone = if self.integration.milestone.is_empty() {
+            None
+        } else if let Ok(id) = self.integration.milestone.parse::<u64>() {
+            Some(id)
+        } else {
+            ui.label("Enter a milestone number");
+            return;
+        };
         let ticket = workflow::Ticket {
             title: Some(self.title.clone()),
             goal: Some(self.goal.clone()),
             acceptance: Some(self.criteria.clone()),
+            milestone,
             create: false,
         };
         let draft = ticket.run();
@@ -393,6 +432,7 @@ impl Editor {
                             title: Some(self.title.clone()),
                             goal: Some(self.goal.clone()),
                             acceptance: Some(self.criteria.clone()),
+                            milestone,
                             create: true,
                         };
                         self.run(ui.ctx().clone(), move || {
@@ -425,7 +465,6 @@ impl Editor {
                 });
             }
         });
-        ui.label(&self.output);
     }
 }
 impl eframe::App for App {
@@ -546,7 +585,7 @@ impl eframe::App for App {
                     match e.page {
                         0 => e.flow(ui, p),
                         1 => e.commits(ui, p),
-                        2 => e.issues(ui),
+                        2 => e.integration(ui, p),
                         3 => e.release(ui, p),
                         _ => e.guide(ui, p),
                     }
@@ -566,10 +605,14 @@ impl Editor {
         if p.workflow.as_ref().is_some_and(|w| w.tickets) {
             guide += "Verify the open issue and its acceptance criteria before working.\n";
         }
-        guide += &format!(
-            "Create work branches with `versioner branch NAME --create` using {}. Validate messages with `versioner validate --check-branch`.\n",
-            p.branch.format
-        );
+        if p.github.is_some() {
+            guide += "Preview `versioner start ISSUE --json`. After approval add --apply. Use `versioner commit --dry-run -m MESSAGE` to check staged work before committing. Preview `versioner finish --json`, then use --create only with approval. Inspect `versioner links ISSUE` and run `versioner sync PR` after merging. Obtain permission before --apply.\n";
+        } else {
+            guide += &format!(
+                "Create work branches with `versioner branch NAME --create` using {}. Validate messages with `versioner validate --check-branch`.\n",
+                p.branch.format
+            );
+        }
         if p.workflow.as_ref().is_some_and(|w| w.gitflow) {
             guide += "Gitflow: feature and release start from develop, hotfix from main. Use X.Y.Z for release descriptions. Merge features into develop. Merge release and hotfix branches into main and develop before tagging main. Use merge commits.\n";
         }
