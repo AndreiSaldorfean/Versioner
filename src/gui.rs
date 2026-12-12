@@ -1,4 +1,5 @@
 mod integration;
+mod packaging;
 mod releases;
 use super::*;
 use eframe::egui::{self, Button, Color32 as C, Frame, Panel, RichText as R, ScrollArea, Ui};
@@ -8,11 +9,12 @@ use std::sync::mpsc::{Receiver, channel};
 const MINT: C = C::from_rgb(99, 225, 192);
 const DARK: C = C::from_rgb(15, 21, 31);
 const CARD: C = C::from_rgb(30, 40, 55);
-const PAGES: [&str; 5] = [
+const PAGES: [&str; 6] = [
     "Git workflow",
     "Commit rules",
     "GitHub integration",
     "Releases",
+    "Release package",
     "Agent guide",
 ];
 
@@ -31,6 +33,7 @@ struct Editor {
     review: bool,
     integration: integration::Integration,
     dashboard: releases::Dashboard,
+    packaging: packaging::Settings,
     output: String,
     notice: String,
     pending: Option<Receiver<String>>,
@@ -47,9 +50,12 @@ pub fn open(
     r: Rules,
     releases: bool,
     github: bool,
+    package: bool,
 ) -> Result<Value> {
     let editor = Editor {
-        page: if releases {
+        page: if package {
+            4
+        } else if releases {
             3
         } else if github {
             2
@@ -587,6 +593,7 @@ impl eframe::App for App {
                         1 => e.commits(ui, p),
                         2 => e.integration(ui, p),
                         3 => e.release(ui, p),
+                        4 => e.packaging.show(ui, p),
                         _ => e.guide(ui, p),
                     }
                 });
@@ -620,6 +627,9 @@ impl Editor {
             guide += "Check `versioner route --json` before opening a PR.\n";
         }
         guide += "Use `versioner readiness --json` to review the next release. Obtain approval for the exact tag and commit before preparation. Run `versioner readiness --current --json` on main before tagging.\n";
+        if p.release.assets.is_some() {
+            guide += "Preview tagged assets with `versioner assets --tag TAG --json`. Review the commands and scripts before executing trusted code. After approval, repeat with `--build --head SHA --output NEW_DIRECTORY`. Only attach the returned outputs after all checks pass and the user approves upload.\n";
+        }
         if self.check_tests {
             guide += "Run the repository test suite before release.\n";
         }

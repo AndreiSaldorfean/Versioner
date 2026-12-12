@@ -1,6 +1,8 @@
+mod assets;
 mod gitflow;
 mod github;
 mod gui;
+mod package;
 mod policy;
 mod readiness;
 mod timeline;
@@ -26,6 +28,8 @@ struct Cli {
 }
 #[derive(Subcommand)]
 enum Action {
+    /// Preview standalone files from a release tag. Use --build to run trusted recipes
+    Assets(assets::Args),
     /// Plan issue work. Use --apply to create and check out the branch
     Start(github::Start),
     /// Show native GitHub issue links and repair guidance
@@ -68,6 +72,9 @@ enum Action {
         /// Open GitHub integration directly
         #[arg(long, conflicts_with = "releases")]
         github: bool,
+        /// Open release package settings directly
+        #[arg(long, conflicts_with_all = ["releases","github"])]
+        package: bool,
     },
     /// Write the starter policy, excluding existing history
     Init {
@@ -308,6 +315,9 @@ fn run(action: Action) -> Result<Value> {
             .write_all(yaml.as_bytes())?;
         return Ok(json!({"created":path}));
     }
+    if let Action::Assets(args) = action {
+        return args.run();
+    }
     let yaml =
         fs::read_to_string(&path).context("cannot read versioner.yaml, try versioner init")?;
     if matches!(action, Action::Configure) {
@@ -315,6 +325,7 @@ fn run(action: Action) -> Result<Value> {
     }
     let r = Rules::parse(&yaml)?;
     match action {
+        Action::Assets(_) => unreachable!(),
         Action::Start(args) => args.run(&r),
         Action::Links { issue, repair } => {
             if repair {
@@ -351,7 +362,11 @@ fn run(action: Action) -> Result<Value> {
         Action::Finish { base, create } => github::finish(&r, base, create),
         Action::Sync(args) => args.run(&r),
         Action::CloseMilestone { tag, apply } => github::close_milestone(&r, &tag, apply),
-        Action::Gui { releases, github } => gui::open(path, yaml, r, releases, github),
+        Action::Gui {
+            releases,
+            github,
+            package,
+        } => gui::open(path, yaml, r, releases, github, package),
         Action::Configure | Action::Init { .. } => unreachable!(),
         Action::Ticket(t) => t.run(),
         Action::Route {
