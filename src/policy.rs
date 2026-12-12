@@ -1,0 +1,298 @@
+use anyhow::{Context, Result, ensure};
+use regex::Regex;
+use semver::Version;
+use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
+
+macro_rules! policy_struct {
+ ($name:ident {$($field:ident:$ty:ty),*})=>{
+ #[derive(Serialize,Deserialize)]
+ #[serde(deny_unknown_fields)]
+ pub struct $name {$(pub $field:$ty),*}
+ }
+}
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Policy {
+    pub schema: u8,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub github: Option<crate::github::Settings>,
+    pub workflow: Option<Workflow>,
+    pub branch: Branch,
+    pub commit: Commit,
+    pub release: Release,
+}
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Workflow {
+    pub integration: Option<String>,
+    pub tickets: bool,
+    pub merge: Method,
+    #[serde(default)]
+    pub gitflow: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub routes: Option<crate::gitflow::Routes>,
+}
+#[derive(Serialize, Deserialize, PartialEq, Clone, clap::ValueEnum)]
+#[serde(rename_all = "lowercase")]
+pub enum Method {
+    Squash,
+    Merge,
+    Rebase,
+}
+policy_struct!(Commit {format:String,max_subject_length:usize,body:Body,scopes:Vec<String>,types:BTreeMap<String,Bump>});
+policy_struct!(Branch {
+    main: String,
+    format: String,
+    direct_commits: bool
+});
+#[derive(Serialize, Deserialize, PartialEq, Default)]
+#[serde(rename_all = "lowercase")]
+pub enum Strategy {
+    #[default]
+    Manual,
+    Milestone,
+}
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Release {
+    pub initial: String,
+    pub tag_format: String,
+    pub changelog: bool,
+    pub start_after: Option<String>,
+    #[serde(default)]
+    pub strategy: Strategy,
+    pub milestone: Option<u64>,
+    #[serde(default)]
+    pub required_checks: Vec<String>,
+}
+#[derive(Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "lowercase")]
+pub enum Body {
+    Required,
+    Optional,
+    Forbidden,
+}
+#[derive(Serialize, Deserialize, PartialEq, Eq, PartialOrd, Ord, Copy, Clone)]
+#[serde(rename_all = "lowercase")]
+pub enum Bump {
+    None,
+    Patch,
+    Minor,
+    Major,
+}
+
+pub struct Rules {
+    pub policy: Policy,
+    header: Regex,
+    pub branch: Regex,
+    pub tag: Regex,
+}
+
+fn template(format: &str, fields: &[(&str, &str)]) -> Result<Regex> {
+    ensure!(!format.contains(['\n', '\r']), "format must be one line");
+    let mut rest = format.to_owned();
+    let mut pattern = regex::escape(format);
+    for (key, value) in fields {
+        let token = format!("{{{key}}}");
+        ensure!(
+            format.matches(&token).count() == 1,
+            "expected one {token} in {format}"
+        );
+        rest = rest.replace(&token, "");
+        pattern = pattern.replace(&regex::escape(&token), &format!("(?P<{key}>{value})"));
+    }
+    ensure!(
+        !rest.contains(['{', '}']),
+        "unknown placeholder in {format}"
+    );
+    Ok(Regex::new(&format!(r"\A{pattern}\z"))?)
+}
+
+pub fn stable(s: &str) -> Result<Version> {
+    let v = Version::parse(s)?;
+    ensure!(
+        v.pre.is_empty() && v.build.is_empty(),
+        "expected stable X.Y.Z"
+    );
+    Ok(v)
+}
+
+impl Rules {
+    pub fn gitflow(&self) -> bool {
+        self.policy.workflow.as_ref().is_some_and(|w| w.gitflow)
+    }
+    pub fn check_work(&self, name: &str, msg: &str) -> Result<Bump> {
+        let bump = self.check(msg)?;
+        if self.gitflow() && !name.starts_with("feature/") {
+            let caps = self.header.captures(msg.lines().next().unwrap()).unwrap();
+            ensure!(
+                !matches!(&caps["type"], "feat" | "breaking") && bump <= Bump::Patch,
+                "only stabilization changes on release and hotfix branches"
+            );
+        }
+        Ok(bump)
+    }
+
+    pub fn parse(yaml: &str) -> Result<Self> {
+        let mut policy: Policy = serde_yaml::from_str(yaml)?;
+        let c = &policy.commit;
+        ensure!(
+            policy.schema == 1 && c.max_subject_length > 0 && !c.types.is_empty(),
+            "expected schema 1, positive subject limit and commit types"
+        );
+        stable(&policy.release.initial)?;
+        ensure!(
+            policy.release.strategy != Strategy::Milestone
+                || policy.release.milestone.is_some_and(|n| n > 0),
+            "milestone strategy requires a positive GitHub milestone number"
+        );
+        ensure!(
+            policy
+                .release
+                .required_checks
+                .iter()
+                .all(|s| !s.trim().is_empty()),
+            "empty check name"
+        );
+        let name = Regex::new("^[a-zA-Z0-9_-]+$")?;
+        ensure!(
+            c.types.keys().chain(&c.scopes).all(|s| name.is_match(s)),
+            "invalid type or scope name"
+        );
+        let types = c.types.keys().cloned().collect::<Vec<_>>().join("|");
+        let mut fields = vec![("type", types.as_str()), ("subject", r"\S(?:.*\S)?")];
+        let scopes = c.scopes.join("|");
+        if !scopes.is_empty() {
+            fields.push(("scope", &scopes));
+        }
+        let header = template(&c.format, &fields)?;
+        let mut branch_fields = vec![
+            ("type", types.as_str()),
+            ("description", "[a-z0-9]+(?:-[a-z0-9]+)*"),
+        ];
+        if let Some(w) = &mut policy.workflow {
+            ensure!(
+                w.gitflow || w.routes.is_none(),
+                "workflow.routes requires Gitflow"
+            );
+            ensure!(
+                !policy.branch.direct_commits,
+                "workflow requires direct_commits: false"
+            );
+            ensure!(
+                w.integration.as_ref() != Some(&policy.branch.main),
+                "integration and main must differ"
+            );
+            if w.gitflow {
+                let expected = crate::gitflow::routes();
+                ensure!(
+                    w.routes.as_ref().is_none_or(|routes| routes == &expected),
+                    "workflow.routes conflicts with Gitflow. Check feature, release and hotfix origins and merge targets."
+                );
+                w.routes = Some(expected);
+                ensure!(
+                    policy.branch.main == "main"
+                        && w.integration.as_deref() == Some("develop")
+                        && w.merge == Method::Merge,
+                    "Gitflow requires main, develop and merge commits"
+                );
+                let format = if w.tickets {
+                    "{type}/{issue}-{description}"
+                } else {
+                    "{type}/{description}"
+                };
+                ensure!(policy.branch.format == format, "Gitflow requires {format}");
+                branch_fields[0].1 = "feature|release|hotfix";
+                branch_fields[1].1 = r"[a-z0-9]+(?:-[a-z0-9]+)*|[0-9]+\.[0-9]+\.[0-9]+";
+            }
+            if w.tickets {
+                branch_fields.push(("issue", "[1-9][0-9]*"));
+            }
+        }
+        if let Some(g) = &policy.github {
+            ensure!(
+                policy.workflow.as_ref().is_some_and(|w| w.tickets),
+                "GitHub integration needs issue numbers in the branch pattern. Enable workflow.tickets."
+            );
+            ensure!(
+                !g.reference_issue || c.body != Body::Forbidden,
+                "issue references require commit bodies"
+            );
+            ensure!(
+                !matches!(
+                    g.close_on,
+                    crate::github::Close::Release | crate::github::Close::MainMerge
+                ) || policy.release.strategy != Strategy::Milestone,
+                "delayed issue closure would block milestone readiness"
+            );
+        }
+        let branch = template(&policy.branch.format, &branch_fields)?;
+        let tag = template(
+            &policy.release.tag_format,
+            &[("version", r"[0-9]+\.[0-9]+\.[0-9]+")],
+        )?;
+        Ok(Self {
+            policy,
+            header,
+            branch,
+            tag,
+        })
+    }
+    pub fn check(&self, msg: &str) -> Result<Bump> {
+        let mut lines = msg.lines();
+        let header = lines.next().context("empty message")?;
+        let c = &self.policy.commit;
+        let caps = self.header.captures(header).with_context(|| {
+            format!(
+                "expected {} with configured type and scope, got {header:?}",
+                c.format
+            )
+        })?;
+        ensure!(
+            caps["subject"].chars().count() <= c.max_subject_length,
+            "subject exceeds {} characters",
+            c.max_subject_length
+        );
+        ensure!(
+            lines.next().unwrap_or("").trim().is_empty(),
+            "insert a blank line before the body"
+        );
+        let body = lines.any(|l| !l.trim().is_empty());
+        ensure!(body || c.body != Body::Required, "commit body required");
+        ensure!(!body || c.body != Body::Forbidden, "commit body forbidden");
+        Ok(c.types[&caps["type"]])
+    }
+    pub fn check_branch(&self, name: &str) -> Result<()> {
+        let b = &self.policy.branch;
+        if self.gitflow()
+            && let Some(cap) = self.branch.captures(name)
+        {
+            if &cap["type"] == "release" {
+                stable(&cap["description"]).context("release requires X.Y.Z")?;
+            } else {
+                ensure!(
+                    !cap["description"].contains('.'),
+                    "use a kebab-case description"
+                );
+            }
+        }
+        if let Some(w) = &self.policy.workflow {
+            ensure!(
+                !matches!(name, "main" | "master" | "dev" | "develop")
+                    && w.integration.as_deref() != Some(name),
+                "protected branch {name}"
+            );
+        }
+        if name == b.main {
+            ensure!(b.direct_commits, "direct commits to {name} disabled")
+        } else {
+            ensure!(
+                self.branch.is_match(name),
+                "expected {} with a lowercase kebab-case description",
+                b.format
+            )
+        }
+        Ok(())
+    }
+}

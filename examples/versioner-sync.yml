@@ -1,0 +1,38 @@
+name: Sync Versioner issues
+on:
+  pull_request:
+    types: [closed]
+permissions:
+  contents: read
+  pull-requests: read
+  issues: write
+jobs:
+  close:
+    if: github.event.pull_request.merged && github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.base.sha }}
+          persist-credentials: false
+      - name: Download verified Versioner package
+        env:
+          URL: ${{ vars.VERSIONER_PACKAGE_URL }}
+          SHA256: ${{ vars.VERSIONER_PACKAGE_SHA256 }}
+        run: |
+          set -euo pipefail
+          [[ "$SHA256" =~ ^[[:xdigit:]]{64}$ ]]
+          cd "$RUNNER_TEMP"
+          curl --proto '=https' --proto-redir '=https' -fsSL "$URL" -o versioner.tar.gz
+          echo "$SHA256  versioner.tar.gz" | sha256sum -c -
+          tar -xzf versioner.tar.gz --no-anchored versioner
+          install -m755 "$(find . -type f -name versioner -print -quit)" "$RUNNER_TEMP/verified-versioner"
+      - name: Close the matching issue after the integration merge
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR: ${{ github.event.pull_request.number }}
+        run: |
+          set -euo pipefail
+          v="$RUNNER_TEMP/verified-versioner"
+          "$v" policy --json | jq -e '.github.close_on == "develop_merge"' >/dev/null || exit 0
+          "$v" sync "$PR" --apply

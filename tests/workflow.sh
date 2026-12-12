@@ -1,0 +1,204 @@
+set -eu
+v=$1
+hooks="$PWD/.githooks"
+repo=$(mktemp -d)
+trap 'rm -rf "$repo"' EXIT
+cd "$repo"
+git init -q -b main
+git config user.name Tester
+git config user.email test@example.org
+reject() {
+  if "$@"; then echo "unexpected success $*"; exit 1; fi
+}
+git commit -qm legacy --allow-empty
+git tag v1.2.3
+git commit -qm legacy2 --allow-empty
+"$v" init
+reject "$v" init
+# Initialization on existing history must preserve the nested release route.
+"$v" policy --json | grep -q '"release":{"from":"develop","merge_into":\["main","develop"\]}'
+test "$(grep -c start_after versioner.yaml)" = 1
+"$v" preview --json | grep -Fq '"start_after":"'$(git rev-parse HEAD)'"'
+# Exercise a legacy policy without a workflow section.
+sed -i '/^workflow:/,$d' versioner.yaml
+reject "$v" branch main
+reject "$v" branch feat/Bad
+"$v" branch feat/example --create
+printf 'feat(core): add support\n\nExplain why\n' | "$v" validate --check-branch
+printf 'fix(core): missing body' | reject "$v" validate
+printf 'fix(bad): scope\n\nWhy' | reject "$v" validate
+printf '%s' '["fix(cli): handle errors\n\nWhy","breaking(core): drop v1\n\nWhy"]' | "$v" plan --json | grep -q '"bump":"major"'
+git add versioner.yaml
+git commit -qm 'feat(cli): add rules' -m 'Support custom messages'
+old=$(git rev-parse HEAD)
+reject "$v" release --tag v1.3.0 --head "$old"
+git switch -q main
+git merge -q --ff-only feat/example
+git commit -qm 'fix(cli): handle errors' -m Why --allow-empty
+"$v" preview --json | grep -q '"tag":"v1.3.0"'
+reject "$v" release --tag v1.3.0 --head "$old"
+head=$(git rev-parse HEAD)
+touch dirty
+reject "$v" release --tag v1.3.0 --head "$head"
+rm dirty
+"$v" release --tag v1.3.0 --head "$head"
+test "$(git cat-file -t v1.3.0)" = tag
+"$v" preview --json | grep -q '"tag":null'
+git commit -qm invalid --allow-empty
+reject "$v" preview
+sed -i 's/{type}({scope}): {subject}/[{scope}] {type} - {subject}/' versioner.yaml
+printf '[cli] fix - handle errors\n\nWhy' | "$v" validate
+
+mkdir guided
+cd guided
+git init -q -b master
+git config user.name Tester
+git config user.email test@example.org
+git commit --allow-empty -qm 'Existing project'
+printf 'master\ndev\ny\nsquash\n' | "$v" init --guided
+git add versioner.yaml
+git commit -qm setup
+git branch dev
+reject "$v" branch dev
+reject "$v" branch master
+reject "$v" branch feat/no-number
+"$v" route --source dev --base master --method merge
+reject "$v" route --source dev --base master --method squash
+printf 'Show release history\nCompare past versions\nLatest tag shown first\n' | "$v" ticket --json | grep -q 'Acceptance criteria'
+mkdir .git/bin
+export PATH="$PWD/.git/bin:$PATH"
+ln -s "$v" .git/bin/versioner
+cat > .git/bin/gh <<'MOCK'
+#!/bin/sh
+case "$*" in
+ 'api repos/{owner}/{repo}/issues/42') printf '%s\n' '{"state":"open","title":"Show release history","body":"### Goal\r\n\r\nCompare past versions\r\n\r\n### Acceptance criteria\r\n\r\nLatest tag shown first"}';;
+ 'api repos/{owner}/{repo}/issues/43') printf '%s\n' '{"state":"closed"}';;
+ 'api repos/{owner}/{repo}/issues/44') printf '%s\n' '{"state":"open","title":"Missing details"}';;
+ 'issue create --title Show release history --body '* ) echo "mock-url";;
+ *) exit 1;;
+esac
+MOCK
+chmod +x .git/bin/gh
+"$v" ticket --title 'Show release history' --goal 'Compare past versions' --acceptance 'Latest tag shown first' --create | grep -q mock-url
+reject "$v" branch feat/43-closed
+reject "$v" branch feat/44-incomplete
+reject "$v" branch feat/45-unavailable
+reject "$v" route --source feat/42-history --base master
+git config core.hooksPath "$hooks"
+reject git commit --allow-empty -m 'feat(cli): invalid location' -m 'Check hook'
+"$v" branch feat/42-history --create
+"$v" route --base dev --method squash
+git commit --allow-empty -m 'feat(cli): show release history' -m 'Compare versions'
+printf '\n\nn\n\nn\n' | "$v" configure --json | grep -q '"saved":false'
+"$v" route --base dev --method squash
+printf '\n\nn\nrebase\ny\n' | "$v" configure --json | grep -q '"saved":true'
+"$v" route --source feat/history --base master --method rebase
+
+mkdir "$repo/gitflow"
+cd "$repo/gitflow"
+git init -q -b main
+git config user.name Tester
+git config user.email test@example.org
+"$v" init
+sed -i 's/strategy: manual/strategy: milestone/; s/milestone: null/milestone: 7/; s/required_checks: \[\]/required_checks: [verify]/' versioner.yaml
+mkdir .git/mock
+export PATH="$PWD/.git/mock:$PATH"
+cat > .git/mock/gh <<'MOCK'
+#!/bin/sh
+set -eu
+test "$1 $2" = "api --paginate"
+case "$3" in
+  */milestones/7)
+    if [ "$MILESTONE" = offline ]; then exit 1; fi
+    echo '{"number":7,"title":"History","state":"open"}' ;;
+  */issues\?milestone=7*)
+    if [ "$MILESTONE" = empty ]; then echo '[]'; exit; fi
+    echo '[{"number":1,"title":"First task","state":"closed"},{"pull_request":{},"state":"open"}]'
+    printf '[{"number":2,"title":"Second task","state":"%s","labels":[{"name":"blocker"}]}]\n' "$MILESTONE" ;;
+  */commits/*/check-runs*)
+    sha=${3#*/commits/}
+    sha=${sha%%/*}
+    if [ "$CHECK" = stale ]; then sha=stale; fi
+    if [ "$CHECK" = missing ]; then echo '{"check_runs":[]}'; exit; fi
+    printf '{"check_runs":[{"name":"verify","head_sha":"%s","status":"completed","conclusion":"%s"}]}\n' "$sha" "$CHECK" ;;
+  *) exit 1 ;;
+esac
+MOCK
+chmod +x .git/mock/gh
+export CHECK=success MILESTONE=open
+git add versioner.yaml
+git commit -qm 'chore(core): initialize' -m 'Set up rules'
+git branch develop
+git config core.hooksPath "$hooks"
+reject git commit --allow-empty -m 'fix(core): direct' -m Why
+reject "$v" branch feat/test
+reject "$v" branch release/not-semver
+reject "$v" route --source develop --base main
+reject "$v" route --source feature/history --base main
+reject "$v" route --source hotfix/login --base develop --method squash
+"$v" branch feature/history --create
+git commit -q --allow-empty -m 'feat(core): add history' -m Why
+merge_work() {
+ git switch -q "$1"
+ git merge --no-ff --no-commit "$2"
+ git commit --no-edit
+}
+git switch -q main
+git merge --no-ff --no-commit feature/history
+reject git commit --no-edit
+git merge --abort
+merge_work develop feature/history
+reject git commit --allow-empty -m 'fix(core): direct' -m Why
+git switch -q main
+dev=$(git rev-parse develop)
+"$v" readiness --json | grep -q 'Unresolved blocker #2'
+reject "$v" branch release/0.1.0 --create
+MILESTONE=empty
+reject "$v" prepare --head "$dev" --tag v0.1.0
+MILESTONE=offline
+reject "$v" readiness
+MILESTONE=closed
+for CHECK in failure missing stale; do
+  reject "$v" prepare --head "$dev" --tag v0.1.0
+done
+CHECK=success
+"$v" readiness --json | grep -q '"completed":2'
+"$v" readiness --json | grep -q '"ready":true'
+reject "$v" prepare --head "$(git rev-parse main)" --tag v0.1.0
+reject "$v" branch release/1.0.0 --create
+"$v" prepare --head "$dev" --tag v0.1.0
+test "$(git rev-parse HEAD)" = "$(git rev-parse develop)"
+reject git commit --allow-empty -m 'feat(core): new change' -m Why
+git commit --allow-empty -m 'fix(core): stabilize' -m Why
+rc=$(git rev-parse HEAD)
+reject "$v" candidate --tag v0.1.0 --head "$dev" --number 1
+"$v" candidate --tag v0.1.0 --head "$rc" --number 1
+test "$(git rev-parse 'v0.1.0-rc.1^{}')" = "$rc"
+"$v" preview --json | grep -q '"tag":"v0.1.0"'
+merge_work main release/0.1.0
+reject "$v" release --head "$(git rev-parse HEAD)" --tag v0.1.0
+merge_work develop release/0.1.0
+git switch -q main
+MILESTONE=open
+reject "$v" release --head "$(git rev-parse HEAD)" --tag v0.1.0
+MILESTONE=closed
+CHECK=failure
+reject "$v" release --head "$(git rev-parse HEAD)" --tag v0.1.0
+CHECK=success
+"$v" release --head "$(git rev-parse HEAD)" --tag v0.1.0
+MILESTONE=open
+git switch -q develop
+"$v" branch hotfix/login --create
+test "$(git rev-parse HEAD)" = "$(git rev-parse main)"
+reject git commit --allow-empty -m 'feat(core): new change' -m Why
+git commit --allow-empty -m 'fix(core): repair login' -m Why
+merge_work develop hotfix/login
+merge_work main hotfix/login
+CHECK=failure
+reject "$v" release --head "$(git rev-parse HEAD)" --tag v0.1.1
+CHECK=success
+"$v" readiness --current --json | grep -q '"strategy":"hotfix"'
+"$v" release --head "$(git rev-parse HEAD)" --tag v0.1.1
+git switch -q develop
+"$v" preview --json | grep -q '"current":"0.1.1"'
+"$v" preview --json | grep -q '"tag":null'
