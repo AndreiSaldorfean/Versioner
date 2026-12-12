@@ -22,10 +22,10 @@ release:
   strategy: manual
   milestone: null
   required_checks: []
-  initial: 0.0.0
+  initial: 0.1.1
   tag_format: "v{version}"
   changelog: true
-  start_after: a7b342084a9bf009b77b8609f02e33666db50491
+  start_after: 94628e7286ada5557c6099f91010c23dfc23813d
 workflow:
   gitflow: true
   integration: develop
