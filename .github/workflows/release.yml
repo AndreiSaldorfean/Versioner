@@ -49,7 +49,7 @@ jobs:
         run: |
           cargo build --locked --release
           mkdir dist
-          tar -czf dist/versioner-linux-x86_64.tar.gz -C target/release versioner -C "$GITHUB_WORKSPACE" README.md LICENSE
+          tar -czf dist/versioner-linux-x86_64.tar.gz -C target/release versioner -C "$GITHUB_WORKSPACE" README.md GITHUB.md LICENSE .githooks/commit-msg examples/versioner-sync.yml
           cd dist
           sha256sum *.tar.gz > SHA256SUMS
       - uses: actions/upload-artifact@v4

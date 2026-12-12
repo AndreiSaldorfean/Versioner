@@ -1,5 +1,7 @@
 # Versioner
 
+See [GitHub integration](GITHUB.md) for issue-linked branches, PRs and closure.
+
 Versioner gives people and coding agents the same Git rules through a Rust CLI.
 Edit [versioner.yaml](versioner.yaml) to change the rules. No model or API key is required.
 

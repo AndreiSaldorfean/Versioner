@@ -15,7 +15,7 @@ fn pages(endpoint: &str) -> Result<Vec<Value>> {
     Ok(values)
 }
 
-fn milestone(id: u64, stops: &mut Vec<String>) -> Result<Value> {
+pub(crate) fn milestone(id: u64, stops: &mut Vec<String>) -> Result<Value> {
     let meta = pages(&format!("milestones/{id}"))?.remove(0);
     let title = meta["title"].as_str().context("missing milestone title")?;
     ensure!(meta["number"] == id, "unexpected milestone");

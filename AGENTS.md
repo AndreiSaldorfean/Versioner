@@ -51,3 +51,12 @@ Keep the release tracking ticket outside the milestone. Retain the source
 branch until tagging. On main run `versioner readiness --current --json`
 and `versioner preview --json` before requesting final approval.
 Packaging, tag pushes and GitHub publication require separate authorization.
+
+## GitHub integration
+
+When the github section is enabled, inspect `versioner start ISSUE --json`
+before work. Get approval for GitHub writes. Use start --apply to create a
+linked tracking branch. Check `versioner links ISSUE` for existing links.
+Inspect staged changes before versioner commit. Preview versioner finish
+before opening a PR and check every required target. Use versioner sync PR
+after merges. Never assume a reference created a native GitHub link.
