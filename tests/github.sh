@@ -14,6 +14,9 @@ git config user.name Tester
 git config user.email test@example.org
 "$v" init
 sed -i 's/tickets: false/tickets: true/;s|{type}/{description}|{type}/{issue}-{description}|' versioner.yaml
+sed -i '/^release:/a\  package: {name: "demo-{version}", paths: [versioner.yaml]}\n  assets: {files: [manual.txt], check: ["test -f manual.txt"]}' versioner.yaml
+echo "Tagged manual" >manual.txt
+git add manual.txt
 cat >>versioner.yaml <<'YAML'
 github:
   link_branches: true
@@ -33,13 +36,54 @@ export PATH="$PWD/.git/bin:$PATH"
 ln -s "$v" .git/bin/versioner
 cat >.git/bin/git <<'MOCK'
 #!/bin/sh
-if [ "$*" = "remote get-url origin" ]; then echo "git@github.com:demo/project.git"; exit; fi
+if [ "$*" = "remote get-url origin" ] || [ "$*" = "remote get-url --push origin" ]; then echo "git@github.com:demo/project.git"; exit; fi
 exec "$REAL_GIT" "$@"
 MOCK
 cat >.git/bin/gh <<'MOCK'
 #!/bin/sh
 set -eu
 case "$*" in
+ 'api --paginate repos/{owner}/{repo}/issues?state=open'*) echo '[]' ;;
+ 'api repos/{owner}/{repo}/issues -f title='*)
+ printf '%s\n' "$4" "$6" >.git/ticket
+ echo '{"number":15}' ;;
+ 'api repos/{owner}/{repo}/issues/15')
+ printf '%s\n' '{"state":"open","title":"[RELEASE] From v0.1.0 to v0.2.0","body":"## Goal\nBetter exports\n\nRelease v0.2.0 from develop.\n\n## Acceptance criteria\n- [ ] Verify exports","milestone":{"number":4}}' ;;
+ 'issue create '*)
+ printf '%s\n' "$*" >.git/submitted
+ echo https://github.com/demo/project/issues/6 ;;
+ 'pr list '*)
+ if test -f .git/open-pr; then
+   printf '[{"url":"https://github.com/demo/project/pull/8","isCrossRepository":false,"headRefOid":"%s"}]\n' "$(git rev-parse HEAD)"
+ else echo '[]'; fi ;;
+ 'api --paginate repos/{owner}/{repo}/pulls?'*)
+ printf '[{"merged_at":"today","number":16,"merge_commit_sha":"%s","head":{"ref":"release/15-0.2.0","sha":"%s","repo":{"full_name":"%s"}},"base":{"ref":"main","repo":{"full_name":"demo/project"}}}]\n' "$(git rev-parse main~1)" "$(git rev-parse release/15-0.2.0)" "${SOURCE:-demo/project}" ;;
+ 'api --paginate repos/{owner}/{repo}/releases?per_page=100')
+ if test -f .git/guided-published; then echo '[{"tag_name":"v0.2.0"}]'; else echo '[]'; fi ;;
+ 'api repos/{owner}/{repo}/commits/v0.2.0')
+ printf '{"sha":"%s"}\n' "$(git --git-dir=../remote rev-parse 'refs/tags/v0.2.0^{}')" ;;
+ 'release create v0.2.0 '*)
+ test "$4" = "--verify-tag"
+ if test -f .git/generate; then
+   test "$7" = "--generate-notes"
+   shift 7
+ else
+   test "$7" = "--notes"
+   printf '%s\n' "$8" | grep -q 'feat(core): improve exports'
+   shift 8
+ fi
+ test "${1##*/}" = demo-0.2.0.zip
+ test -s "$1"
+ test "${2##*/}" = manual.txt
+ grep -q 'Tagged manual' "$2"
+ echo published >>.git/guided-published
+ echo https://github.com/demo/project/releases/tag/v0.2.0 ;;
+ 'auth status') exit 0 ;;
+ 'api repos/{owner}/{repo}') echo '{"allow_squash_merge":true,"allow_merge_commit":true}' ;;
+ 'api repos/{owner}/{repo}/compare/main...'*) echo '{"status":"ahead"}' ;;
+ 'api repos/{owner}/{repo}/compare/develop...'*) echo '{"status":"identical"}' ;;
+ 'api repos/{owner}/{repo}/commits/v0.1.0') printf '{"sha":"%s"}\n' "$(git --git-dir=../remote rev-parse 'refs/tags/v0.1.0^{}')" ;;
+ 'release create v0.1.0 '*) touch .git/published; echo "https://github.com/demo/project/releases/tag/v0.1.0" ;;
  'repo view '*)
  printf '{"nameWithOwner":"demo/project","url":"https://github.com/demo/project","defaultBranchRef":{"name":"%s"}}\n' "${DEFAULT:-main}" ;;
  'api repos/{owner}/{repo}/issues/6')
@@ -68,7 +112,7 @@ case "$*" in
  'api repos/{owner}/{repo}/compare/'*) printf '{"status":"%s"}\n' "${CONTAINS:-behind}" ;;
  'api repos/{owner}/{repo}/releases/tags/v1.0.0') echo '{"tag_name":"v1.0.0","draft":false,"prerelease":false,"published_at":"today"}' ;;
  'api repos/{owner}/{repo}/commits/v1.0.0') printf '{"sha":"%s"}\n' "$(git rev-parse HEAD)" ;;
- 'api --paginate repos/{owner}/{repo}/milestones/4') echo '{"number":4,"title":"CSV","state":"open"}' ;;
+ 'api repos/{owner}/{repo}/milestones/4'|'api --paginate repos/{owner}/{repo}/milestones/4') echo '{"number":4,"title":"CSV","state":"open"}' ;;
  'api --paginate repos/{owner}/{repo}/issues?milestone=4&state=all&per_page=100') echo '[{"number":6,"state":"closed"}]' ;;
  'api --method PATCH repos/{owner}/{repo}/milestones/4 -f state=closed') touch .git/milestone; echo '{"state":"closed"}' ;;
  'issue close 6 --reason completed') touch .git/closed ;;
@@ -83,23 +127,60 @@ touch dirty
 reject "$v" start 6 --apply
 rm dirty
 test ! -f .git/link
-"$v" start 6 --apply
+touch AGENTS.md
+"$v" --help | grep -q 'Work with GitHub issues'
+# Draft and apply a new issue, refreshing just the branch base.
+new_work() {
+ "$v" start --title 'Add CSV export' --goal 'Support exports' --acceptance 'Export works' --milestone 4 "$@"
+}
+new_work --json | grep -q 'feature/{issue}-add-csv-export'
+reject new_work --apply --slug Bad
+reject new_work 6
+test ! -f .git/submitted
+new_base=$(git commit-tree 'develop^{tree}' -p develop -m 'chore(core): refresh base' -m 'Remote change')
+git push -q origin "$new_base:refs/heads/develop"
+"$v" sync --json | grep -q different
+test "$(git rev-parse develop)" != "$new_base"
+printf 'Add CSV export\nSupport exports\nExport works\n' | "$v" start --milestone 4 --apply | grep -q 'feature/6-add-csv-export'
+grep -q 'Add CSV export' .git/submitted
+test "$(git rev-parse HEAD)" = "$new_base"
 test "$(git rev-parse --abbrev-ref '@{u}')" = origin/feature/6-add-csv-export
 "$v" links 6 --json | grep -q 'feature/6-add-csv-export'
+touch dirty
+"$v" start 6 --slug separate-task --worktree "$sandbox/other checkout" --apply
+test "$(git -C "$sandbox/other checkout" rev-parse --abbrev-ref '@{u}')" = origin/feature/6-separate-task
+test "$(git branch --show-current)" = feature/6-add-csv-export
+test -e dirty
+rm dirty
+git worktree remove "$sandbox/other checkout"
 echo 'work' > file
 git add file
+printf 'fix(core): change api\n\nBREAKING CHANGE: retire v1' | "$v" commit --dry-run --json | grep -Fq 'Refs #6\n\nBREAKING CHANGE:'
 "$v" commit -m 'feat(core): add csv export' --dry-run --json | grep -q 'Refs #6'
 "$v" commit -m 'feat(core): add csv export'
 test "$(git log -1 --format=%B | grep -c 'Refs #6')" = 1
-git commit -qm 'fix(core): fix csv export' --allow-empty
+git commit -qm 'fix(core): fix csv export' -m 'Co-Authored-By: Other <other@example.org>' --allow-empty
+git log -1 --format=%B | git interpret-trailers --parse | grep -q '^Co-Authored-By: Other'
 git log -1 --format=%B | grep -q 'Refs #6'
 "$v" preview --json | grep -q '"issues":\[6\]'
-"$v" finish --json | grep -q manual_development_sidebar
+git commit -qm 'docs(docs): update readme' -m 'Explain usage' --allow-empty
+"$v" preview --json > .git/preview
+grep -q 'docs(docs)' .git/preview
+if grep -q -- '- docs(docs)' .git/preview; then exit 1; fi
+"$v" finish --json | grep -q linked_branch
 reject "$v" finish --create
 test ! -f .git/pr
-git push -q origin HEAD
+"$v" finish --apply | grep -q 'https://github.com/demo/project/pull/8'
+test "$(git --git-dir=../remote rev-parse refs/heads/feature/6-add-csv-export)" = "$(git rev-parse HEAD)"
+touch .git/open-pr
+mv .git/pr .git/first-pr
+"$v" finish --apply --json | grep -q '"created":false'
+test ! -e .git/pr
+rm .git/open-pr
 "$v" finish --create
 grep -q 'Refs #6' .git/pr
+grep -q 'feat(core): add csv export' .git/pr
+rm AGENTS.md
 DEFAULT=develop "$v" finish --json | grep -q 'Closes #6'
 MERGED=false reject "$v" sync 8 --apply
 SOURCE=demo/fork reject "$v" sync 8 --apply
@@ -129,3 +210,113 @@ git tag v1.0.0
 test ! -f .git/milestone
 "$v" close-milestone --tag v1.0.0 --apply
 test -f .git/milestone
+
+git switch -q develop
+git -c core.hooksPath=/dev/null merge --no-ff feature/6-add-csv-export -m 'Merge feature'
+git push -q origin develop
+DEFAULT=master reject "$v" doctor --json > .git/mismatch
+grep -q "GitHub defaults to master" .git/mismatch
+"$v" doctor --json | grep -q 'Squash merging is enabled'
+"$v" readiness --json | grep -q '"requires_issue":true'
+dev=$(git rev-parse HEAD)
+reject "$v" prepare --head "$dev" --tag v0.1.0
+"$v" prepare --head "$dev" --tag v0.1.0 --issue 6 --remote
+test "$(git rev-parse --abbrev-ref '@{u}')" = origin/release/6-0.1.0
+"$v" finish --all --create --json | grep -q '"skip":true'
+grep -q 'chore(core): Release v0.1.0' .git/pr
+grep -q 'base main' .git/pr
+git switch -q main
+git merge --no-ff --no-commit release/6-0.1.0
+git commit --no-edit
+git push -q origin main
+sha=$(git rev-parse HEAD)
+"$v" release --head "$sha" --tag v0.1.0
+CONTAINS=identical "$v" publish v0.1.0 --json | grep -q '"published":false'
+test ! -e .git/published
+CONTAINS=identical reject "$v" publish v0.1.0 --head stale --apply
+CONTAINS=identical "$v" publish v0.1.0 --head "$sha" --apply
+test -f .git/published
+
+# Guided release with an isolated origin and a simulated GitHub CLI.
+git config core.hooksPath /dev/null
+git switch -q develop
+git commit -qm 'feat(core): improve exports' -m 'Export rows' --allow-empty
+git commit -qm 'docs(docs): explain exports' -m 'Document usage' --allow-empty
+git push -q origin develop
+"$v" release start --milestone 4 -d 'Better exports' --json >.git/start
+grep -Fq '[RELEASE] From v0.1.0 to v0.2.0' .git/start
+grep -Fq 'docs: 1' .git/start
+grep -Fq 'feat: 1' .git/start
+test ! -f .git/ticket
+printf 'y\n' | script -qec "versioner release start --interactive --milestone 4 -d 'Better exports'" /dev/null
+grep -Fq '## Changelog' .git/ticket
+test "$(git branch --show-current)" = release/15-0.2.0
+"$v" release pr --json | grep -Fq '"targets":["main"]'
+"$v" release pr --apply --json </dev/null | grep -q '"created":true'
+grep -Fq 'Release v0.2.0 --body Better exports' .git/pr
+grep -Fq 'docs: 1' .git/pr
+git switch -q main
+git merge -q --no-ff release/15-0.2.0 -m 'Release v0.2.0'
+merge=$(git rev-parse HEAD)
+git commit -qm 'fix(core): later work' -m 'After release' --allow-empty
+git push -q origin main
+git switch -q develop
+SOURCE=fork/project "$v" release tag --json | grep -q 'No untagged'
+"$v" release tag --json | grep -q "$merge"
+test -z "$(git tag -l v0.2.0)"
+printf 'y\nn\n' | script -qec 'versioner release tag --interactive' /dev/null
+test "$(git rev-parse 'v0.2.0^{}')" = "$merge"
+test -z "$(git ls-remote origin refs/tags/v0.2.0)"
+# Retrying must resume publication without recreating the local tag.
+original=$(git rev-parse refs/tags/v0.2.0)
+"$v" release tag --json | grep -q '"published":false'
+printf 'y\nn\n' | script -qec 'versioner release tag --interactive' /dev/null
+test ! -f .git/guided-published
+test "$(git --git-dir=../remote rev-parse refs/tags/v0.2.0)" = "$original"
+echo "Uncommitted manual" > manual.txt
+"$v" release tag --apply --allow-build --json | grep -q '"published":true'
+grep -q 'Uncommitted' manual.txt
+git restore manual.txt
+test "$(git rev-parse refs/tags/v0.2.0)" = "$original"
+"$v" release tag --json | grep -q 'No untagged'
+test "$(wc -l <.git/guided-published)" = 1
+git --git-dir=../remote update-ref -d refs/tags/v0.2.0
+rm .git/guided-published
+
+# A squash can replace the source on both production and develop. Only
+# equivalent trees may use the PR history for the bump and release notes.
+git tag -d v0.2.0
+git switch -q main
+git switch -qc release/20-0.2.0 v0.1.0
+mkdir -p .github
+echo 'changelog: {}' > .github/release.yml
+git add .github/release.yml
+touch .git/generate
+echo 'more exports' >> file
+git commit -qam 'feat(core): improve exports' -m 'Export rows'
+tip=$(git rev-parse HEAD)
+git switch -q main
+squash=$(git commit-tree "$tip^{tree}" -p 'v0.1.0^{}' -m 'Release v0.2.0 (#16)')
+later=$(git commit-tree "$tip^{tree}" -p "$squash" -m 'fix(core): later work' -m 'Later')
+git switch -q develop
+git branch -f main "$later"
+git push -q origin "$later:refs/heads/simulation"
+git --git-dir=../remote update-ref refs/heads/main "$later"
+reject "$v" release tag --json >.git/mismatch-tree
+grep -q 'different release and production trees' .git/mismatch-tree
+git branch -f release/15-0.2.0 "$tip"
+reject "$v" release tag --json >.git/missing-develop
+grep -q 'Develop must include' .git/missing-develop
+git --git-dir=../remote update-ref refs/heads/develop "$squash"
+"$v" release tag --json >.git/squash
+grep -q '"method":"verified squash"' .git/squash
+grep -q '"notes_source":"github"' .git/squash
+grep -q 'feat(core): improve exports' .git/squash
+grep -q "\"head\":\"$squash\"" .git/squash
+reject "$v" release tag --apply --json >.git/untrusted
+grep -q -- '--allow-build' .git/untrusted
+test -z "$(git tag -l v0.2.0)"
+"$v" release tag --apply --allow-build --json </dev/null | grep -q '"published":true'
+test -f .git/guided-published
+test "$(git rev-parse 'v0.2.0^{}')" = "$squash"
+CONTAINS=identical "$v" publish v0.2.0 --json | grep -q '"published":false'

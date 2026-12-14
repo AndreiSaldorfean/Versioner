@@ -69,7 +69,7 @@ impl Editor {
                 }
                 let command =
                     Cli::try_parse_from(std::iter::once("versioner".to_string()).chain(args))?;
-                let result = run(command.command)?;
+                let result = run(command.command, true)?;
                 if result["linked_prs"].is_array() {
                     let branches = result["branches"]
                         .as_array()

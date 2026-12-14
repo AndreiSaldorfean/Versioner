@@ -1,10 +1,14 @@
 mod assets;
+mod cargo_bump;
+mod diagnostics;
+mod display;
 mod gitflow;
 mod github;
 mod gui;
 mod package;
 mod policy;
 mod readiness;
+mod release;
 mod timeline;
 mod workflow;
 use anyhow::{Context, Result, ensure};
@@ -19,8 +23,10 @@ use std::{
 };
 
 #[derive(Parser)]
-#[command(version, about = "Apply repository Git rules from versioner.yaml")]
+#[command(version,about="Manage Git branches, commits, pull requests and releases",
+    disable_help_subcommand=false,after_help=display::EXAMPLES)]
 struct Cli {
+    /// Print machine-readable output
     #[arg(long, global = true)]
     json: bool,
     #[command(subcommand)]
@@ -28,11 +34,37 @@ struct Cli {
 }
 #[derive(Subcommand)]
 enum Action {
+    /// List all commands, including automation and maintenance tools
+    #[command(hide = true, long_flag = "help-all")]
+    Commands,
+    /// Check branches, policy and GitHub settings
+    #[command(display_order = 7)]
+    Doctor,
+    /// Preview pushing an annotated release tag and publishing its notes to GitHub
+    #[command(hide = true)]
+    Publish {
+        tag: String,
+        /// Approve the exact commit from the preview
+        #[arg(long, requires = "apply")]
+        head: Option<String>,
+        /// Push the tag and create the GitHub release
+        #[arg(long, requires = "head")]
+        apply: bool,
+    },
+    /// Alias for sync without a PR number
+    #[command(hide = true)]
+    SyncBranches {
+        #[arg(long)]
+        apply: bool,
+    },
     /// Preview standalone files from a release tag. Use --build to run trusted recipes
+    #[command(hide = true)]
     Assets(assets::Args),
-    /// Plan issue work. Use --apply to create and check out the branch
+    /// Start a branch or worktree using this repository’s policy
+    #[command(display_order = 2)]
     Start(github::Start),
-    /// Show native GitHub issue links and repair guidance
+    /// Show native GitHub links and repair guidance for an ISSUE number
+    #[command(hide = true)]
     Links {
         issue: u64,
         /// Create a missing remote link for the current unpublished branch
@@ -40,24 +72,39 @@ enum Action {
         repair: bool,
     },
     /// Validate a Git commit-msg hook file and append the configured reference
+    #[command(hide = true)]
     Hook { file: PathBuf },
-    /// Validate and commit only staged changes. Omit -m to read stdin
+    /// Validate and commit staged files
+    #[command(display_order = 3)]
     Commit {
+        /// Commit message. Omit to read a piped message
         #[arg(short, long)]
         message: Option<String>,
+        /// Show the validated message and staged files without committing
         #[arg(long)]
         dry_run: bool,
     },
-    /// Preview a PR for the current branch. Never pushes
+    /// Preview a pull request or push and open it with --apply
+    #[command(display_order = 4)]
     Finish {
+        /// Push the current branch and open all required PRs, or only --base
+        #[arg(long, conflicts_with = "create")]
+        apply: bool,
+        /// Include all destinations when using --create
+        #[arg(long, conflicts_with = "base")]
+        all: bool,
+        /// Select a single allowed destination
         #[arg(long)]
         base: Option<String>,
+        /// Open a PR for an already pushed branch
         #[arg(long)]
         create: bool,
     },
-    /// Evaluate issue closure for a merged GitHub PR
+    /// Update base branches or close an issue after a PR merges
+    #[command(display_order = 5)]
     Sync(github::Sync),
     /// Check the published release milestone and optionally close it
+    #[command(hide = true)]
     CloseMilestone {
         #[arg(long)]
         tag: String,
@@ -65,6 +112,7 @@ enum Action {
         apply: bool,
     },
     /// Open the desktop policy editor
+    #[command(display_order = 8)]
     Gui {
         /// Open the release dashboard directly
         #[arg(long)]
@@ -76,14 +124,21 @@ enum Action {
         #[arg(long, conflicts_with_all = ["releases","github"])]
         package: bool,
     },
-    /// Write the starter policy, excluding existing history
+    /// Set up versioner.yaml. Add --github for linked issues
+    #[command(display_order = 1)]
     Init {
+        /// Enable Gitflow with GitHub issues and linked branches
+        #[arg(long, conflicts_with = "guided")]
+        github: bool,
+        /// Choose branch and merge settings interactively
         #[arg(long)]
         guided: bool,
     },
     /// Draft an issue interactively or from flags. Only --create submits
+    #[command(hide = true)]
     Ticket(workflow::Ticket),
     /// Show or validate the allowed pull request route
+    #[command(hide = true)]
     Route {
         #[arg(long)]
         source: Option<String>,
@@ -93,10 +148,13 @@ enum Action {
         method: Option<policy::Method>,
     },
     /// Preview and optionally save workflow settings
+    #[command(hide = true)]
     Configure,
     /// Show effective rules
+    #[command(hide = true)]
     Policy,
     /// Validate a message from stdin or a file
+    #[command(hide = true)]
     Validate {
         #[arg(long)]
         file: Option<PathBuf>,
@@ -104,8 +162,10 @@ enum Action {
         check_branch: bool,
     },
     /// Check a JSON array of proposed messages from stdin
+    #[command(hide = true)]
     Plan,
     /// Check a branch (defaults to current), optionally create and switch
+    #[command(hide = true)]
     Branch {
         name: Option<String>,
         #[arg(long, requires = "name")]
@@ -115,14 +175,20 @@ enum Action {
         remote: bool,
     },
     /// Validate history and calculate the next local tag
+    #[command(hide = true)]
     Preview,
-    /// Assess develop, or the checked-out branch with --current
+    /// Refresh develop from origin for assessment, or use local HEAD with --current
+    #[command(hide = true)]
     Readiness {
         #[arg(long)]
         current: bool,
     },
     /// Approve preparation of a local release branch from reviewed develop
+    #[command(hide = true)]
     Prepare {
+        /// Create a GitHub branch linked to the release issue (requires github.link_branches)
+        #[arg(long)]
+        remote: bool,
         #[arg(long)]
         tag: String,
         #[arg(long)]
@@ -131,6 +197,7 @@ enum Action {
         issue: Option<u64>,
     },
     /// Create an annotated release candidate after reviewing the stable tag and HEAD
+    #[command(hide = true)]
     Candidate {
         #[arg(long)]
         tag: String,
@@ -139,12 +206,22 @@ enum Action {
         #[arg(long)]
         number: u32,
     },
-    /// Create a local annotated tag for a reviewed preview
+    /// Prepare a release, open PRs, then tag and publish
+    #[command(
+        arg_required_else_help = true,
+        subcommand_negates_reqs = true,
+        args_conflicts_with_subcommands = true,
+        override_usage = "versioner release <COMMAND> [OPTIONS]",
+        after_help = "Preview each step by default. Add --apply to execute or --interactive for prompts.\nRun start, then pr. Merge on GitHub, then run tag to push and publish.\nAdvanced commands: versioner prepare, candidate, publish. See versioner --help-all.\nFor manual local tagging use versioner release --tag TAG --head SHA."
+    )]
+    #[command(display_order = 6)]
     Release {
-        #[arg(long)]
-        tag: String,
-        #[arg(long)]
-        head: String,
+        #[command(subcommand)]
+        step: Option<release::Step>,
+        #[arg(long, required = true, hide = true)]
+        tag: Option<String>,
+        #[arg(long, required = true, hide = true)]
+        head: Option<String>,
     },
 }
 
@@ -160,6 +237,19 @@ fn git(args: &[&str]) -> Result<String> {
         .trim_end_matches('\n')
         .to_owned())
 }
+fn clean_tree(allow_setup: bool) -> Result<()> {
+    let status = git(&["status", "--porcelain=v1", "--untracked-files=all"])?;
+    let dirty = status
+        .lines()
+        .filter(|s| !allow_setup || !matches!(*s, "?? versioner.yaml" | "?? AGENTS.md"))
+        .collect::<Vec<_>>();
+    ensure!(
+        dirty.is_empty(),
+        "Clean working tree required. Commit or stash these changes first. To start separate work without moving this checkout, use versioner start --worktree with --title or an issue number.\nChanged files\n{}",
+        dirty.join("\n")
+    );
+    Ok(())
+}
 fn current() -> Result<String> {
     git(&["symbolic-ref", "--short", "HEAD"])
 }
@@ -174,6 +264,15 @@ fn preview(r: &Rules, publish: Option<(String, String)>) -> Result<Value> {
     preview_at(r, publish, git(&["rev-parse", "HEAD"])?)
 }
 fn preview_at(r: &Rules, publish: Option<(String, String)>, head: String) -> Result<Value> {
+    let main_ref = format!("refs/heads/{}", r.policy.branch.main);
+    preview_with_main(r, publish, head, &main_ref)
+}
+fn preview_with_main(
+    r: &Rules,
+    publish: Option<(String, String)>,
+    head: String,
+    main_ref: &str,
+) -> Result<Value> {
     let release = &r.policy.release;
     ensure!(
         git(&["rev-parse", "--is-shallow-repository"])? == "false",
@@ -184,8 +283,8 @@ fn preview_at(r: &Rules, publish: Option<(String, String)>, head: String) -> Res
     // A Gitflow tag points to the main-side merge, which need not be
     // reachable from the independent back-merge into develop.
     let mut tag_args = vec!["tag", "--merged", &head];
-    if r.gitflow() && git(&["rev-parse", "--verify", "refs/heads/main"]).is_ok() {
-        tag_args.extend(["--merged", "refs/heads/main"]);
+    if r.gitflow() && git(&["rev-parse", "--verify", main_ref]).is_ok() {
+        tag_args.extend(["--merged", main_ref]);
     }
     for name in git(&tag_args)?.lines() {
         if let Some(cap) = r.tag.captures(name) {
@@ -210,19 +309,27 @@ fn preview_at(r: &Rules, publish: Option<(String, String)>, head: String) -> Res
     let mut bump = Bump::None;
     let mut commits = vec![];
     let mut notes = String::new();
+    let recovered = gitflow::recovered_squash(r, &head)?;
     for id in git(&history)?.lines() {
+        if recovered.as_deref() == Some(id) {
+            continue;
+        }
         let msg = git(&["show", "-s", "--format=%B", id])?;
         let impact = r
             .check(&msg)
-            .with_context(|| format!("invalid commit {id}"))?;
+            .with_context(|| if r.gitflow() && id==head && git(&["rev-parse","--verify",main_ref]).is_ok_and(|sha|sha==head) {
+                format!("invalid commit {id}. If this is a squashed release, verify the original release branch has the same tree, then merge it with git merge --no-ff --no-commit release/NAME and review before committing. Keep the release branch. Do not rewrite history")
+            }else{format!("invalid commit {id}")})?;
         bump = bump.max(impact);
         let title = msg.lines().next().unwrap();
         let refs: std::collections::BTreeSet<_> = msg
             .lines()
             .filter_map(|line| line.trim().strip_prefix("Refs #")?.parse::<u64>().ok())
             .collect();
-        commits.push(json!({"id":id,"title":title,"bump":impact,"issues":refs}));
-        if release.changelog {
+        commits.push(
+            json!({"id":id,"title":title,"type":r.header_type(title),"bump":impact,"issues":refs}),
+        );
+        if release.changelog && impact != Bump::None {
             let links = refs.iter().map(|n| format!(" #{n}")).collect::<String>();
             notes.push_str(&format!("- {title}{links} ({})\n", &id[..8]))
         }
@@ -263,10 +370,7 @@ fn preview_at(r: &Rules, publish: Option<(String, String)>, head: String) -> Res
             "release from {} only",
             r.policy.branch.main
         );
-        ensure!(
-            git(&["status", "--porcelain"])?.is_empty(),
-            "clean working tree required"
-        );
+        clean_tree(false)?;
         if r.gitflow() {
             gitflow::before_tag(&head)?;
         }
@@ -291,17 +395,33 @@ fn preview_at(r: &Rules, publish: Option<(String, String)>, head: String) -> Res
             &head,
         ])?;
     }
+    let next_step = created.then_some("Local tag created. Candidate tags remain local. Review versioner publish TAG before pushing and publishing.");
     Ok(
-        json!({"base":base,"start_after":release.start_after,"head":head,"current":version.to_string(),"next":next.to_string(),"tag":tag,"bump":bump,"commits":commits,"changelog":notes,"created":created}),
+        json!({"recovered_squash":recovered,"next_step":next_step,"base":base,"start_after":release.start_after,"head":head,"current":version.to_string(),"next":next.to_string(),"tag":tag,"bump":bump,"commits":commits,"changelog":notes,"created":created}),
     )
 }
 
-fn run(action: Action) -> Result<Value> {
+fn run(action: Action, json_output: bool) -> Result<Value> {
+    if matches!(action, Action::Commands) {
+        return Ok(display::commands());
+    }
     let path = PathBuf::from(git(&["rev-parse", "--show-toplevel"])?).join("versioner.yaml");
-    if let Action::Init { guided } = action {
+    if let Action::Init { guided, github } = action {
         let mut template: serde_yaml::Value = serde_yaml::from_str(include_str!("default.yaml"))?;
+        let exists = |s: &str| git(&["show-ref", "--verify", "--quiet", s]).is_ok();
+        if !exists("refs/heads/main")
+            && (exists("refs/heads/master") || current().is_ok_and(|s| s == "master"))
+        {
+            template["branch"]["main"] = "master".into();
+            template["workflow"]["routes"] = serde_yaml::to_value(gitflow::routes("master"))?;
+        }
         if let Ok(id) = git(&["rev-parse", "--verify", "HEAD"]) {
             template["release"]["start_after"] = id.into();
+        }
+        if github {
+            template["workflow"]["tickets"] = true.into();
+            template["branch"]["format"] = "{type}/{issue}-{description}".into();
+            template["github"] = serde_yaml::to_value(github::Settings::default())?;
         }
         let yaml = if guided {
             template["workflow"]["gitflow"] = false.into();
@@ -309,11 +429,20 @@ fn run(action: Action) -> Result<Value> {
         } else {
             serde_yaml::to_string(&template)?
         };
+        let yaml = if github {
+            yaml
+        } else {
+            format!(
+                "{yaml}\n# Optional GitHub integration. Set workflow.tickets to true and use\n# branch.format: '{{type}}/{{issue}}-{{description}}' before enabling this section.\n# github:\n#   link_branches: true\n#   reference_issue: true\n#   require_milestone: false\n#   close_on: develop_merge\n"
+            )
+        };
         Rules::parse(&yaml).context("invalid starter policy")?;
         fs::File::create_new(&path)
             .context("cannot create versioner.yaml")?
             .write_all(yaml.as_bytes())?;
-        return Ok(json!({"created":path}));
+        return Ok(
+            json!({"created":path,"next":"Review versioner.yaml and commit it through your normal workflow before preparing a release. Run versioner doctor to check setup."}),
+        );
     }
     if let Action::Assets(args) = action {
         return args.run();
@@ -325,7 +454,10 @@ fn run(action: Action) -> Result<Value> {
     }
     let r = Rules::parse(&yaml)?;
     match action {
-        Action::Assets(_) => unreachable!(),
+        Action::Commands | Action::Assets(_) => unreachable!(),
+        Action::Publish { tag, head, .. } => github::publish(&r, &tag, head),
+        Action::Doctor => diagnostics::doctor(&r),
+        Action::SyncBranches { apply } => diagnostics::sync(&r, apply),
         Action::Start(args) => args.run(&r),
         Action::Links { issue, repair } => {
             if repair {
@@ -336,7 +468,7 @@ fn run(action: Action) -> Result<Value> {
         }
         Action::Hook { file } => {
             let branch = current()?;
-            if r.gitflow() && matches!(branch.as_str(), "main" | "develop") {
+            if r.gitflow() && (branch == r.policy.branch.main || branch == "develop") {
                 gitflow::merge(&r, &branch)?;
                 return Ok(json!({"valid":true,"merge":true}));
             }
@@ -344,22 +476,31 @@ fn run(action: Action) -> Result<Value> {
             let msg = io::read_to_string(io::stdin())?;
             let updated = github::message(&r, &branch, &msg)?;
             if updated != msg.trim_end() {
-                fs::OpenOptions::new()
-                    .append(true)
-                    .open(file)?
-                    .write_all(&updated.as_bytes()[msg.trim_end().len()..])?;
+                fs::write(file, format!("{updated}\n"))?;
             }
             Ok(json!({"valid":true}))
         }
-        Action::Commit { message, dry_run } => github::commit(
-            &r,
-            match message {
-                Some(m) => m,
-                None => io::read_to_string(io::stdin())?,
+        Action::Commit { message, dry_run } => github::commit(&r, message, dry_run),
+        Action::Finish {
+            base,
+            create,
+            all: _,
+            apply,
+        } if r.gitflow() && !create && current()?.starts_with("release/") => release::Step::Pr {
+            base,
+            description: None,
+            mode: release::Mode {
+                apply,
+                ..Default::default()
             },
-            dry_run,
-        ),
-        Action::Finish { base, create } => github::finish(&r, base, create),
+        }
+        .run(&r, json_output),
+        Action::Finish {
+            base,
+            create,
+            all,
+            apply,
+        } => github::finish(&r, base, create, all, apply),
         Action::Sync(args) => args.run(&r),
         Action::CloseMilestone { tag, apply } => github::close_milestone(&r, &tag, apply),
         Action::Gui {
@@ -389,7 +530,7 @@ fn run(action: Action) -> Result<Value> {
         } => {
             let name = if branch {
                 let name = current()?;
-                if r.gitflow() && matches!(name.as_str(), "main" | "develop") {
+                if r.gitflow() && (name == r.policy.branch.main || name == "develop") {
                     gitflow::merge(&r, &name)?;
                     return Ok(json!({"valid":true,"merge":true}));
                 }
@@ -410,11 +551,28 @@ fn run(action: Action) -> Result<Value> {
         }
         Action::Plan => {
             let messages: Vec<String> = serde_json::from_reader(io::stdin())?;
-            let impacts = messages
-                .iter()
-                .enumerate()
-                .map(|(i, m)| r.check(m).with_context(|| format!("message {}", i + 1)))
-                .collect::<Result<Vec<_>>>()?;
+            let mut impacts = Vec::new();
+            let mut errors = Vec::new();
+            for (i, message) in messages.iter().enumerate() {
+                match r.check(message) {
+                    Ok(bump) => impacts.push(bump),
+                    Err(e) => errors.push(json!({"message":i+1,"reason":e.to_string()})),
+                }
+            }
+            if !errors.is_empty() {
+                let summary = errors
+                    .iter()
+                    .map(|e| {
+                        format!(
+                            "message {}: {}",
+                            e["message"],
+                            e["reason"].as_str().unwrap()
+                        )
+                    })
+                    .collect::<Vec<_>>()
+                    .join("\n");
+                return Ok(json!({"error":summary,"errors":errors}));
+            }
             Ok(json!({"bumps":impacts,"bump":impacts.iter().max().unwrap_or(&Bump::None)}))
         }
         Action::Branch {
@@ -430,14 +588,15 @@ fn run(action: Action) -> Result<Value> {
             if remote {
                 ensure!(
                     r.policy.github.as_ref().is_some_and(|g| g.link_branches),
-                    "enable GitHub branch linking first"
+                    "Set github.link_branches: true and workflow.tickets: true in versioner.yaml"
                 );
                 let parts = r.branch.captures(&name).context("invalid branch")?;
                 return github::Start {
-                    issue: parts["issue"].parse()?,
+                    issue: Some(parts["issue"].parse()?),
                     kind: Some(parts["type"].to_string()),
                     slug: Some(parts["description"].to_string()),
                     apply: true,
+                    ..Default::default()
                 }
                 .run(&r);
             }
@@ -449,14 +608,11 @@ fn run(action: Action) -> Result<Value> {
                 );
                 if r.policy.workflow.is_some() {
                     let base = if r.gitflow() {
-                        gitflow::path(&name)?.origin
+                        gitflow::path(&r.policy.branch.main, &name)?.origin
                     } else {
                         workflow::target(&r)
                     };
-                    ensure!(
-                        git(&["status", "--porcelain"])?.is_empty(),
-                        "clean working tree required"
-                    );
+                    clean_tree(true)?;
                     if r.gitflow() {
                         git(&["rev-parse", "--verify", &format!("refs/heads/{base}")])
                             .with_context(|| format!("missing local {base} branch"))?;
@@ -469,7 +625,13 @@ fn run(action: Action) -> Result<Value> {
                                 "release must match develop preview (next {})",
                                 info["next"]
                             );
-                            readiness::switch(&r, &name, base, info["head"].as_str().unwrap())?;
+                            readiness::switch(
+                                &r,
+                                &name,
+                                base,
+                                info["head"].as_str().unwrap(),
+                                None,
+                            )?;
                             return Ok(json!({"branch":name,"created":true,"ticket":ticket}));
                         }
                     }
@@ -481,24 +643,68 @@ fn run(action: Action) -> Result<Value> {
             Ok(json!({"branch":name,"created":create,"ticket":ticket}))
         }
         Action::Readiness { current } => readiness::inspect(&r, current),
-        Action::Prepare { tag, head, issue } => readiness::prepare(&r, &tag, &head, issue),
+        Action::Prepare {
+            tag,
+            head,
+            issue,
+            remote,
+        } => readiness::prepare(&r, &tag, &head, issue, remote),
         Action::Preview => preview(&r, None),
         Action::Candidate { tag, head, number } => readiness::candidate(&r, &tag, &head, number),
-        Action::Release { tag, head } => preview(&r, Some((tag, head))),
+        Action::Release {
+            step: Some(step), ..
+        } => step.run(&r, json_output),
+        Action::Release { tag, head, .. } => preview(
+            &r,
+            Some((tag.context("missing tag")?, head.context("missing head")?)),
+        ),
     }
 }
-fn main() {
-    let cli = Cli::parse();
-    match run(cli.command) {
-        Ok(v) if cli.json => println!("{v}"),
-        Ok(v) => println!("{v:#}"),
-        Err(e) => {
-            if cli.json {
-                println!("{}", json!({"error":format!("{e:#}")}))
-            } else {
-                eprintln!("{e:#}")
-            }
-            std::process::exit(1)
+fn output(value: impl std::fmt::Display) {
+    if let Err(error) = writeln!(io::stdout().lock(), "{value}") {
+        if error.kind() == io::ErrorKind::BrokenPipe {
+            return;
         }
+        eprintln!("Cannot write output: {error}");
+        std::process::exit(1);
+    }
+}
+
+fn main() {
+    let cli = display::parse();
+    let preview = matches!(
+        &cli.command,
+        Action::Preview
+            | Action::Readiness { .. }
+            | Action::SyncBranches { apply: false }
+            | Action::Sync(github::Sync { apply: false, .. })
+            | Action::Publish { apply: false, .. }
+            | Action::CloseMilestone { apply: false, .. }
+            | Action::Ticket(workflow::Ticket { create: false, .. })
+            | Action::Finish {
+                apply: false,
+                create: false,
+                ..
+            }
+    );
+    let format = display::formatter(&cli.command);
+    let result = run(cli.command, cli.json).unwrap_or_else(|e| json!({"error":format!("{e:#}")}));
+    let error = result["error"].as_str();
+    if cli.json {
+        output(&result);
+    } else if let Some(message) = error {
+        eprintln!("{message}");
+    } else {
+        let rendered = format(&result);
+        if (preview || result["built"] == false)
+            && !rendered.lines().any(|l| l.starts_with("Preview only."))
+        {
+            output(format!("{rendered}\nPreview only."));
+        } else {
+            output(rendered);
+        }
+    }
+    if error.is_some() {
+        std::process::exit(1)
     }
 }

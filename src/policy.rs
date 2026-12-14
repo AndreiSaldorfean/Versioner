@@ -40,7 +40,19 @@ pub enum Method {
     Merge,
     Rebase,
 }
-policy_struct!(Commit {format:String,max_subject_length:usize,body:Body,scopes:Vec<String>,types:BTreeMap<String,Bump>});
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Commit {
+    pub format: String,
+    pub max_subject_length: usize,
+    pub body: Body,
+    pub scopes: Vec<String>,
+    pub types: BTreeMap<String, Bump>,
+    #[serde(default)]
+    pub lowercase_subject: bool,
+    #[serde(default)]
+    pub no_trailing_period: bool,
+}
 policy_struct!(Branch {
     main: String,
     format: String,
@@ -154,6 +166,10 @@ pub fn stable(s: &str) -> Result<Version> {
 }
 
 impl Rules {
+    pub fn tickets(&self) -> bool {
+        self.policy.workflow.as_ref().is_some_and(|w| w.tickets)
+    }
+
     pub fn gitflow(&self) -> bool {
         self.policy.workflow.as_ref().is_some_and(|w| w.gitflow)
     }
@@ -207,7 +223,13 @@ impl Rules {
         if !scopes.is_empty() {
             fields.push(("scope", &scopes));
         }
-        let header = template(&c.format, &fields)?;
+        let mut header = template(&c.format, &fields)?;
+        if matches!(
+            c.format.as_str(),
+            "{type}({scope}): {subject}" | "{type}: {subject}"
+        ) {
+            header = Regex::new(&header.as_str().replacen(": ", "(?P<breaking>!)?: ", 1))?;
+        }
         let mut branch_fields = vec![
             ("type", types.as_str()),
             ("description", "[a-z0-9]+(?:-[a-z0-9]+)*"),
@@ -226,17 +248,18 @@ impl Rules {
                 "integration and main must differ"
             );
             if w.gitflow {
-                let expected = crate::gitflow::routes();
+                let expected = crate::gitflow::routes(&policy.branch.main);
                 ensure!(
                     w.routes.as_ref().is_none_or(|routes| routes == &expected),
-                    "workflow.routes conflicts with Gitflow. Check feature, release and hotfix origins and merge targets."
+                    "workflow.routes conflicts with Gitflow. Match branch.main in release and hotfix routes or omit workflow.routes to derive them."
                 );
                 w.routes = Some(expected);
                 ensure!(
-                    policy.branch.main == "main"
+                    !policy.branch.main.is_empty()
+                        && !policy.branch.main.starts_with('-')
                         && w.integration.as_deref() == Some("develop")
                         && w.merge == Method::Merge,
-                    "Gitflow requires main, develop and merge commits"
+                    "Gitflow requires a release branch, develop and merge commits"
                 );
                 let format = if w.tickets {
                     "{type}/{issue}-{description}"
@@ -280,28 +303,77 @@ impl Rules {
             tag,
         })
     }
+    pub fn header_type<'a>(&self, line: &'a str) -> Option<&'a str> {
+        Some(self.header.captures(line)?.name("type")?.as_str())
+    }
+    pub fn header_subject<'a>(&self, line: &'a str) -> Option<&'a str> {
+        Some(self.header.captures(line)?.name("subject")?.as_str())
+    }
     pub fn check(&self, msg: &str) -> Result<Bump> {
         let mut lines = msg.lines();
         let header = lines.next().context("empty message")?;
         let c = &self.policy.commit;
         let caps = self.header.captures(header).with_context(|| {
-            let mut err = format!(
-                "expected {} with configured type and scope, got {header:?}",
-                c.format
-            );
             let word: String = header
                 .chars()
                 .take_while(|ch| ch.is_ascii_alphanumeric() || *ch == '-' || *ch == '_')
                 .collect();
-            if !word.is_empty()
-                && !c.types.contains_key(&word)
-                && let Some(t) = closest(&word, c.types.keys())
+            let suggest = |word: &str| {
+                closest(word, c.types.keys())
+                    .map(|t| format!(". Did you mean {t:?}?"))
+                    .unwrap_or_default()
+            };
+            if let Some((prefix, subject)) = header.split_once(':')
+                && matches!(
+                    c.format.as_str(),
+                    "{type}({scope}): {subject}" | "{type}: {subject}"
+                )
             {
-                err.push_str(&format!(". Unknown type {word:?}, did you mean {t:?}?"));
+                let prefix = prefix.trim_end_matches('!');
+                let (kind, scope) = prefix
+                    .split_once('(')
+                    .map_or((prefix, None), |(k, s)| (k, s.strip_suffix(')')));
+                if !c.types.contains_key(kind) {
+                    return format!(
+                        "type {kind:?} is not in [{}]{}",
+                        c.types.keys().cloned().collect::<Vec<_>>().join(", "),
+                        suggest(kind)
+                    );
+                }
+                if !c.scopes.is_empty() {
+                    let Some(scope) = scope else {
+                        return "missing or malformed scope".into();
+                    };
+                    if !c.scopes.iter().any(|s| s == scope) {
+                        return format!("scope {scope:?} is not in [{}]", c.scopes.join(", "));
+                    }
+                }
+                if subject.trim().is_empty() {
+                    return "missing subject".into();
+                }
+                if !subject.starts_with(' ') {
+                    return "missing space after colon".into();
+                }
+                if subject[1..].trim() != &subject[1..] {
+                    return "unexpected whitespace around subject".into();
+                }
+            }
+            let mut err = format!("expected {}, got {header:?}", c.format);
+            if !word.is_empty() && !c.types.contains_key(&word) {
+                err.push_str(&suggest(&word));
             }
             err
         })?;
-        let length = caps["subject"].chars().count();
+        let subject = &caps["subject"];
+        ensure!(
+            !c.lowercase_subject || !subject.starts_with(char::is_uppercase),
+            "subject must start with a lowercase letter"
+        );
+        ensure!(
+            !c.no_trailing_period || !subject.ends_with('.'),
+            "remove trailing period from subject"
+        );
+        let length = subject.chars().count();
         ensure!(
             length <= c.max_subject_length,
             "subject has {length} characters, {} over the limit of {}",
@@ -315,7 +387,19 @@ impl Rules {
         let body = lines.any(|l| !l.trim().is_empty());
         ensure!(body || c.body != Body::Required, "commit body required");
         ensure!(!body || c.body != Body::Forbidden, "commit body forbidden");
-        Ok(c.types[&caps["type"]])
+        let normalized = msg.trim_end().replace("\r\n", "\n");
+        let breaking_footer = normalized.rsplit_once("\n\n").is_some_and(|(_, footer)| {
+            footer.lines().any(|line| {
+                ["BREAKING CHANGE: ", "BREAKING-CHANGE: "]
+                    .iter()
+                    .any(|key| line.strip_prefix(key).is_some_and(|v| !v.trim().is_empty()))
+            })
+        });
+        if caps.name("breaking").is_some() || breaking_footer {
+            Ok(Bump::Major)
+        } else {
+            Ok(c.types[&caps["type"]])
+        }
     }
     pub fn check_branch(&self, name: &str) -> Result<()> {
         let b = &self.policy.branch;
@@ -351,6 +435,71 @@ impl Rules {
     }
 }
 
+impl Policy {
+    /// Human-readable overview of the effective rules.
+    pub fn summary(&self) -> String {
+        let on = |b: bool| if b { "yes" } else { "no" };
+        let c = &self.commit;
+        let mut out = vec![
+            format!(
+                "Branches  {} (main {}, direct commits {})",
+                self.branch.format,
+                self.branch.main,
+                on(self.branch.direct_commits)
+            ),
+            format!(
+                "Commits   {} (subject up to {}, body {})",
+                c.format,
+                c.max_subject_length,
+                serde_json::to_value(&c.body)
+                    .map_or_else(|_| "?".into(), |v| v.as_str().unwrap_or("?").to_owned())
+            ),
+            if c.scopes.is_empty() {
+                "Scopes    unscoped".to_owned()
+            } else {
+                format!("Scopes    {}", c.scopes.join(", "))
+            },
+        ];
+        for (i, (types, label)) in [
+            (Bump::Major, "major"),
+            (Bump::Minor, "minor"),
+            (Bump::Patch, "patch"),
+            (Bump::None, "none"),
+        ]
+        .into_iter()
+        .filter_map(|(bump, label)| {
+            let types: Vec<_> = c
+                .types
+                .iter()
+                .filter(|(_, b)| **b == bump)
+                .map(|(t, _)| t.as_str())
+                .collect();
+            (!types.is_empty()).then(|| (types.join(", "), label))
+        })
+        .enumerate()
+        {
+            let head = if i == 0 { "Bumps" } else { "" };
+            out.push(format!("{head:<9} {label:<6} {types}"));
+        }
+        if let Some(w) = &self.workflow {
+            out.push(format!(
+                "Workflow  {}integration {}, tickets {}",
+                if w.gitflow { "gitflow, " } else { "" },
+                w.integration.as_deref().unwrap_or(&self.branch.main),
+                on(w.tickets)
+            ));
+        }
+        let r = &self.release;
+        out.push(format!(
+            "Releases  tag {}, initial {}, changelog {}",
+            r.tag_format,
+            r.initial,
+            on(r.changelog)
+        ));
+        out.join("\n")
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -377,5 +526,51 @@ mod tests {
         let err = rules.check("feat: twelve chars").err().unwrap().to_string();
         assert_eq!(err, "subject has 12 characters, 2 over the limit of 10");
         assert!(rules.check("feat: ten chars").is_ok());
+    }
+
+    #[test]
+    fn summary_groups_types_by_bump() {
+        let mut types = BTreeMap::new();
+        types.insert("feat".to_owned(), Bump::Minor);
+        types.insert("fix".to_owned(), Bump::Patch);
+        types.insert("perf".to_owned(), Bump::Patch);
+        types.insert("docs".to_owned(), Bump::None);
+        let policy = Policy {
+            schema: 1,
+            github: None,
+            workflow: None,
+            branch: Branch {
+                main: "main".into(),
+                format: "{type}/{description}".into(),
+                direct_commits: false,
+            },
+            commit: Commit {
+                format: "{type}: {subject}".into(),
+                max_subject_length: 72,
+                body: Body::Optional,
+                scopes: vec![],
+                lowercase_subject: false,
+                no_trailing_period: false,
+                types,
+            },
+            release: Release {
+                initial: "0.1.0".into(),
+                tag_format: "v{version}".into(),
+                changelog: true,
+                start_after: None,
+                strategy: Strategy::Manual,
+                milestone: None,
+                required_checks: vec![],
+                package: None,
+                assets: None,
+            },
+        };
+        let text = policy.summary();
+        assert!(text.contains("Bumps     minor  feat"));
+        assert!(text.contains("          patch  fix, perf"));
+        assert!(text.contains("          none   docs"));
+        assert!(!text.contains("major"));
+        assert!(text.contains("body optional"));
+        assert!(text.contains("Scopes    unscoped"));
     }
 }
