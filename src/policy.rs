@@ -93,6 +93,37 @@ pub struct Rules {
     pub tag: Regex,
 }
 
+/// The configured name nearest to `word`: a prefix match or at most two edits away.
+fn closest<'a>(word: &str, names: impl Iterator<Item = &'a String>) -> Option<&'a str> {
+    let word = word.to_ascii_lowercase();
+    names
+        .filter_map(|n| {
+            let d = distance(&word, n);
+            let limit = if word.len().min(n.len()) <= 4 { 1 } else { 2 };
+            let prefix = word.len() >= 3 && (word.starts_with(n.as_str()) || n.starts_with(&word));
+            (d <= limit || prefix).then_some((d, n.as_str()))
+        })
+        .min()
+        .map(|(_, n)| n)
+}
+
+fn distance(a: &str, b: &str) -> usize {
+    let b: Vec<char> = b.chars().collect();
+    let mut row: Vec<usize> = (0..=b.len()).collect();
+    for (i, ca) in a.chars().enumerate() {
+        let mut prev = row[0];
+        row[0] = i + 1;
+        for (j, cb) in b.iter().enumerate() {
+            let next = (prev + usize::from(ca != *cb))
+                .min(row[j] + 1)
+                .min(row[j + 1] + 1);
+            prev = row[j + 1];
+            row[j + 1] = next;
+        }
+    }
+    row[b.len()]
+}
+
 fn template(format: &str, fields: &[(&str, &str)]) -> Result<Regex> {
     ensure!(!format.contains(['\n', '\r']), "format must be one line");
     let mut rest = format.to_owned();
@@ -254,10 +285,21 @@ impl Rules {
         let header = lines.next().context("empty message")?;
         let c = &self.policy.commit;
         let caps = self.header.captures(header).with_context(|| {
-            format!(
+            let mut err = format!(
                 "expected {} with configured type and scope, got {header:?}",
                 c.format
-            )
+            );
+            let word: String = header
+                .chars()
+                .take_while(|ch| ch.is_ascii_alphanumeric() || *ch == '-' || *ch == '_')
+                .collect();
+            if !word.is_empty()
+                && !c.types.contains_key(&word)
+                && let Some(t) = closest(&word, c.types.keys())
+            {
+                err.push_str(&format!(". Unknown type {word:?}, did you mean {t:?}?"));
+            }
+            err
         })?;
         ensure!(
             caps["subject"].chars().count() <= c.max_subject_length,
@@ -304,5 +346,23 @@ impl Rules {
             )
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn closest_suggests_configured_type() {
+        let names: Vec<String> = ["feat", "fix", "docs", "chore", "refactor"]
+            .map(String::from)
+            .to_vec();
+        assert_eq!(closest("feature", names.iter()), Some("feat"));
+        assert_eq!(closest("Fixx", names.iter()), Some("fix"));
+        assert_eq!(closest("doc", names.iter()), Some("docs"));
+        assert_eq!(closest("refactr", names.iter()), Some("refactor"));
+        assert_eq!(closest("release", names.iter()), None);
+        assert_eq!(closest("wip", names.iter()), None);
     }
 }
