@@ -41,6 +41,7 @@ struct Editor {
 struct App {
     path: PathBuf,
     original: String,
+    saved_policy: String,
     policy: Policy,
     editor: Editor,
 }
@@ -71,6 +72,7 @@ pub fn open(
     let app = App {
         path,
         original,
+        saved_policy: serde_yaml::to_string(&r.policy)?,
         policy: r.policy,
         editor,
     };
@@ -172,18 +174,19 @@ impl Editor {
             return;
         };
         if ui
-            .checkbox(&mut w.gitflow, "Gitflow  /  main + develop")
+            .checkbox(&mut w.gitflow, "Gitflow  /  release branch + develop")
             .changed()
         {
-            w.routes = w.gitflow.then(gitflow::routes);
+            w.routes = w.gitflow.then(|| gitflow::routes(&p.branch.main));
             if w.gitflow {
-                p.branch.main = "main".into();
                 w.integration = Some("develop".into());
                 w.merge = Method::Merge;
                 self.focus = 0;
             }
         }
         if w.gitflow {
+            field(ui, "Release branch", &mut p.branch.main);
+            w.routes = Some(gitflow::routes(&p.branch.main));
             ui.checkbox(&mut w.tickets, "Require an open GitHub issue");
             if !w.tickets {
                 p.github = None;
@@ -194,11 +197,11 @@ impl Editor {
                 "{type}/{description}"
             }
             .into();
-            super::timeline::show(ui, &mut self.focus, &p.release.tag_format);
+            super::timeline::show(ui, &mut self.focus, &p.release.tag_format, &p.branch.main);
             let kind = ["feature", "release", "hotfix"][self.focus];
             let desc = ["history", "1.2.0", "repair-login"][self.focus];
             let name = format!("{kind}/{}{desc}", if w.tickets { "42-" } else { "" });
-            let route = gitflow::path(&name).unwrap();
+            let route = gitflow::path(&p.branch.main, &name).unwrap();
             ui.horizontal_wrapped(|ui| {
                 ui.label(R::new(&name).monospace().color(MINT));
                 if ui
@@ -220,10 +223,13 @@ impl Editor {
                 route.destinations.join(" and ")
             ));
             if self.focus != 0 {
-                ui.label("After both merges, tag the version on main.");
+                ui.label(format!(
+                    "After both merges, tag the version on {}.",
+                    p.branch.main
+                ));
             }
             ui.small(
-                "Local checks require the commit-msg hook. Protect main and develop on GitHub.",
+                "Local checks require the commit-msg hook. Protect both long-lived branches on GitHub.",
             );
             return;
         }
@@ -350,6 +356,11 @@ impl Editor {
             .filter(|s| !s.is_empty())
             .map(String::from)
             .collect();
+        ui.checkbox(
+            &mut c.lowercase_subject,
+            "Reject uppercase subject initials",
+        );
+        ui.checkbox(&mut c.no_trailing_period, "Reject trailing periods");
         ui.add(egui::Slider::new(&mut c.max_subject_length, 1..=240).text("Subject limit"));
         ui.horizontal(|ui| {
             ui.label("Body");
@@ -533,6 +544,7 @@ impl eframe::App for App {
                         let yaml = serde_yaml::to_string(&self.policy).unwrap();
                         e.notice = match save(&self.path, &self.original, &yaml) {
                             Ok(()) => {
+                                self.saved_policy = yaml.clone();
                                 self.original = yaml;
                                 "Saved".into()
                             }
@@ -562,9 +574,7 @@ impl eframe::App for App {
                     Ok(_) => {
                         ui.colored_label(
                             MINT,
-                            if serde_yaml::from_str::<serde_yaml::Value>(&self.original).unwrap()
-                                == serde_yaml::from_str::<serde_yaml::Value>(&yaml).unwrap()
-                            {
+                            if self.saved_policy == yaml {
                                 "Policy valid"
                             } else {
                                 "Policy valid   /   Unsaved changes"
@@ -621,12 +631,15 @@ impl Editor {
             );
         }
         if p.workflow.as_ref().is_some_and(|w| w.gitflow) {
-            guide += "Gitflow: feature and release start from develop, hotfix from main. Use X.Y.Z for release descriptions. Merge features into develop. Merge release and hotfix branches into main and develop before tagging main. Use merge commits.\n";
+            guide += &format!(
+                "Gitflow: feature and release start from develop, hotfix from {0}. Use X.Y.Z for release descriptions. Merge features into develop. Merge release and hotfix branches into {0} and develop before tagging {0}. Use merge commits.\n",
+                p.branch.main
+            );
         }
         if p.workflow.is_some() {
             guide += "Check `versioner route --json` before opening a PR.\n";
         }
-        guide += "Use `versioner readiness --json` to review the next release. Obtain approval for the exact tag and commit before preparation. Run `versioner readiness --current --json` on main before tagging.\n";
+        guide += "Use `versioner readiness --json` to review the next release. Obtain approval for the exact tag and commit before preparation. Run `versioner readiness --current --json` on the release target before tagging.\n";
         if p.release.assets.is_some() {
             guide += "Preview tagged assets with `versioner assets --tag TAG --json`. Review the commands and scripts before executing trusted code. After approval, repeat with `--build --head SHA --output NEW_DIRECTORY`. Only attach the returned outputs after all checks pass and the user approves upload.\n";
         }

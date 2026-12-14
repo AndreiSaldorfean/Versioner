@@ -15,3 +15,4 @@ eframe = { version = "0.38", default-features = false, features = ["default_font
 zip = { version = "2.4", default-features = false, features = ["deflate-miniz"] }
 tempfile = "3"
 shlex = "2"
+toml_edit = { version = "0.25", default-features = false, features = ["parse"] }

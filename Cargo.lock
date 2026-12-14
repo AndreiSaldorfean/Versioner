@@ -2573,6 +2573,7 @@ dependencies = [
  "serde_yaml",
  "shlex",
  "tempfile",
+ "toml_edit",
  "zip",
 ]
 

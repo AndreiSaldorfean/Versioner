@@ -104,7 +104,25 @@ pub fn inspect(yaml: &str, destination: &Path) -> Result<Plan> {
         .as_ref()
         .map(|(v, _)| v.to_string())
         .unwrap_or_else(|| "{version}".into());
-    let output = destination.join(format!("{}.zip", pkg.name.replace("{version}", &version)));
+    plan_at(
+        pkg,
+        root,
+        destination,
+        &version,
+        head,
+        latest.map(|(_, tag)| tag),
+    )
+}
+
+pub(crate) fn plan_at(
+    pkg: &Package,
+    root: PathBuf,
+    destination: &Path,
+    version: &str,
+    head: String,
+    tag: Option<String>,
+) -> Result<Plan> {
+    let output = destination.join(format!("{}.zip", pkg.name.replace("{version}", version)));
     let mut files = BTreeMap::new();
     for path in &pkg.paths {
         collect(&root, path, &mut files)?;
@@ -113,7 +131,7 @@ pub fn inspect(yaml: &str, destination: &Path) -> Result<Plan> {
         files,
         output,
         head,
-        tag: latest.map(|(_, tag)| tag),
+        tag,
         root,
     })
 }
@@ -142,7 +160,7 @@ pub fn build(yaml: &str, plan: &Plan) -> Result<String> {
     Ok(format!("Created {}", plan.output.display()))
 }
 
-fn write_zip(plan: &Plan) -> Result<()> {
+pub(crate) fn write_zip(plan: &Plan) -> Result<()> {
     let mut tmp = tempfile::NamedTempFile::new_in(plan.output.parent().unwrap())?;
     let mut zip = zip::ZipWriter::new(tmp.as_file_mut());
     for (name, size) in &plan.files {
