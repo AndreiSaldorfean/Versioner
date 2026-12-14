@@ -301,9 +301,11 @@ impl Rules {
             }
             err
         })?;
+        let length = caps["subject"].chars().count();
         ensure!(
-            caps["subject"].chars().count() <= c.max_subject_length,
-            "subject exceeds {} characters",
+            length <= c.max_subject_length,
+            "subject has {length} characters, {} over the limit of {}",
+            length - c.max_subject_length,
             c.max_subject_length
         );
         ensure!(
@@ -364,5 +366,16 @@ mod tests {
         assert_eq!(closest("refactr", names.iter()), Some("refactor"));
         assert_eq!(closest("release", names.iter()), None);
         assert_eq!(closest("wip", names.iter()), None);
+    }
+
+    #[test]
+    fn long_subject_reports_its_length() {
+        let rules = Rules::parse(
+            "schema: 1\nbranch: {main: main, format: \"{type}/{description}\", direct_commits: false}\ncommit: {format: \"{type}: {subject}\", max_subject_length: 10, body: optional, scopes: [], types: {feat: minor}}\nrelease: {initial: 0.1.0, tag_format: \"v{version}\", changelog: true, start_after: null}\nworkflow: null\n",
+        )
+        .unwrap();
+        let err = rules.check("feat: twelve chars").err().unwrap().to_string();
+        assert_eq!(err, "subject has 12 characters, 2 over the limit of 10");
+        assert!(rules.check("feat: ten chars").is_ok());
     }
 }
