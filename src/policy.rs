@@ -299,6 +299,21 @@ impl Rules {
             {
                 err.push_str(&format!(". Unknown type {word:?}, did you mean {t:?}?"));
             }
+            if let Some(rest) = header[word.len()..].strip_prefix('(')
+                && let Some((scope, _)) = rest.split_once(')')
+                && !c.scopes.is_empty()
+                && !c.scopes.iter().any(|s| s == scope)
+            {
+                match closest(scope, c.scopes.iter()) {
+                    Some(s) => {
+                        err.push_str(&format!(". Unknown scope {scope:?}, did you mean {s:?}?"))
+                    }
+                    None => err.push_str(&format!(
+                        ". Unknown scope {scope:?}, use one of {}",
+                        c.scopes.join(", ")
+                    )),
+                }
+            }
             err
         })?;
         let length = caps["subject"].chars().count();
@@ -377,5 +392,20 @@ mod tests {
         let err = rules.check("feat: twelve chars").err().unwrap().to_string();
         assert_eq!(err, "subject has 12 characters, 2 over the limit of 10");
         assert!(rules.check("feat: ten chars").is_ok());
+    }
+
+    #[test]
+    fn unknown_scope_gets_a_hint() {
+        let rules = Rules::parse(
+            "schema: 1\nbranch: {main: main, format: \"{type}/{description}\", direct_commits: false}\ncommit: {format: \"{type}({scope}): {subject}\", max_subject_length: 72, body: optional, scopes: [core, cli, docs], types: {feat: minor}}\nrelease: {initial: 0.1.0, tag_format: \"v{version}\", changelog: true, start_after: null}\nworkflow: null\n",
+        )
+        .unwrap();
+        let err = |m: &str| rules.check(m).err().unwrap().to_string();
+        assert!(err("feat(clii): add").ends_with(r#"Unknown scope "clii", did you mean "cli"?"#));
+        assert!(
+            err("feat(ui): add").ends_with(r#"Unknown scope "ui", use one of core, cli, docs"#)
+        );
+        assert!(err("feature(core): add").ends_with(r#"did you mean "feat"?"#));
+        assert!(rules.check("feat(cli): add").is_ok());
     }
 }
