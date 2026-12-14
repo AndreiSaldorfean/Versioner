@@ -76,44 +76,33 @@ fn text<'a>(v: &'a Value, key: &str) -> Result<&'a str> {
         .with_context(|| format!("Missing {key} in release data"))
 }
 
-fn notes(preview: &Value, production: &str) -> Result<String> {
-    let history = git(&[
-        "rev-list",
-        "--no-merges",
-        text(preview, "head")?,
-        "--not",
-        production,
-    ])?;
+/// Notes for the changes ahead of production, rendered by git-cliff.
+fn notes(r: &Rules, preview: &Value, production: &str) -> Result<String> {
+    let head = text(preview, "head")?;
+    let history = git(&["rev-list", "--no-merges", head, "--not", production])?;
     let ahead = history.lines().collect::<std::collections::BTreeSet<_>>();
-    let mut counts = BTreeMap::new();
-    let mut changes = String::new();
     let commits = preview["commits"].as_array().context("missing changes")?;
+    let mut selected = vec![];
     let mut total = 0;
     for c in commits {
-        if !ahead.contains(text(c, "id")?) {
+        let id = text(c, "id")?;
+        if !ahead.contains(id) {
             continue;
         }
         total += 1;
-        *counts.entry(text(c, "type")?).or_insert(0usize) += 1;
-        changes.push_str(&format!(
-            "- {} ({})\n",
-            text(c, "title")?,
-            &text(c, "id")?[..8]
-        ));
+        let bump: Bump = serde_json::from_value(c["bump"].clone())?;
+        if bump != Bump::None {
+            selected.push((id.to_owned(), bump));
+        }
     }
     ensure!(
         total > 0,
         "No changes ahead of production. Check versioner release tag for a pending release."
     );
-    let stats = counts
-        .iter()
-        .map(|(k, n)| format!("{k}: {n}"))
-        .collect::<Vec<_>>()
-        .join(" · ");
-    Ok(format!(
-        "## Statistics\n{total} {} · {stats}\n\n## Changelog\n{changes}",
-        if total == 1 { "commit" } else { "commits" }
-    ))
+    if !r.policy.release.changelog {
+        return Ok(String::new());
+    }
+    crate::changelog::render(text(preview, "tag")?, head, Some(production), &selected)
 }
 
 fn description(input: Option<&str>) -> Result<String> {
@@ -282,7 +271,7 @@ impl Flow<'_> {
         let body = format!(
             "## Goal\n{}Release {tag} from develop.\n\n## Acceptance criteria\n- [ ] Merge the reviewed release and tag {tag}.\n\n{}",
             description(desc)?,
-            notes(&p, &self.main)?
+            notes(r, &p, &self.main)?
         );
         let mut plan = json!({"commits":p["commits"],"bump":p["bump"],"current":p["current"],"next":p["next"],"milestone":milestone,"tag":tag,"head":self.develop,"title":title,"body":body,"created":false,
             "summary":format!("{title}\n\n{body}")});
@@ -290,7 +279,7 @@ impl Flow<'_> {
             pages("issues?state=open&per_page=100")?
         } else {
             let branch = format!("release/{}", text(&p, "next")?);
-            let body = format!("{}{}", description(desc)?, notes(&p, &self.main)?);
+            let body = format!("{}{}", description(desc)?, notes(r, &p, &self.main)?);
             plan["branch"] = json!(branch);
             plan["issue"] = Value::Null;
             plan["title"] = json!(format!("Release {tag}"));
@@ -373,6 +362,13 @@ impl Flow<'_> {
             }
             None
         };
+        let record =
+            crate::changelog::Update::plan(r, &self.develop, tag, &notes(r, &p, &self.main)?)?;
+        if record.is_some() {
+            instructions
+                .push_str("\nCommit the git-cliff notes to CHANGELOG.md on the release branch.");
+            plan["changelog_file"] = json!("CHANGELOG.md");
+        }
         plan["summary"] = json!(format!("{}\n{instructions}", text(&plan, "summary")?));
         if let Ok(local) = git(&["rev-parse", "--verify", "refs/heads/develop"]) {
             git(&["merge-base", "--is-ancestor", &local, &self.develop]).context(
@@ -454,6 +450,12 @@ impl Flow<'_> {
             update.commit(r,branch,&self.develop).context("Release branch created. Review git status and complete the Cargo bump before opening PRs")?;
             plan["branch_head"] = json!(git(&["rev-parse", "HEAD"])?);
         }
+        if let Some(update) = record {
+            update.commit(r, branch).context(
+                "Release branch created. Review git status and commit CHANGELOG.md before opening PRs",
+            )?;
+            plan["branch_head"] = json!(git(&["rev-parse", "HEAD"])?);
+        }
         let prefix = issue
             .map(|id| format!("Ticket #{id} · "))
             .unwrap_or_default();
@@ -465,7 +467,7 @@ impl Flow<'_> {
         ));
         if let Some(head) = plan["branch_head"].as_str() {
             plan["summary"] = json!(format!(
-                "Cargo version {next} at {head}\n{}",
+                "Release branch prepared for {next} at {head}\n{}",
                 text(&plan, "summary")?
             ));
         }
@@ -512,7 +514,7 @@ impl Flow<'_> {
         let body = format!(
             "{}{}{reference}\nUse Create a merge commit.",
             description(desc.or(inherited).or(saved.as_deref()))?,
-            notes(&p, &self.main)?
+            notes(r, &p, &self.main)?
         );
         let mut targets = Vec::new();
         for (base, tip) in [
@@ -602,11 +604,7 @@ impl Flow<'_> {
                 "Release branch proposes {tag}, but history predicts {}. Review manually.",
                 p["tag"]
             );
-            let body = if r.policy.release.changelog {
-                notes(&p, parents[0])?
-            } else {
-                String::new()
-            };
+            let body = notes(r, &p, parents[0])?;
             p["head"] = json!(sha);
             readiness::require(&readiness::assess(r, p, false)?)?;
             let method = if source == sha {
@@ -707,9 +705,8 @@ impl Flow<'_> {
             .captures(tag)
             .context("Tag format does not match the tagged policy")?["version"];
         let publish_notes = match plan["notes_source"].as_str() {
-            Some("github") => None,
-            Some("tag") => Some(notes.as_str()),
-            _ => Some(""),
+            Some("tag") => notes.as_str(),
+            _ => "",
         };
         plan["summary"] = json!(format!(
             "Tag {tag} is on origin. Run versioner release tag --interactive to resume publication."
@@ -757,11 +754,7 @@ impl Flow<'_> {
                 eprintln!("  {name} ({} bytes)", path.metadata()?.len());
             }
         }
-        eprintln!(
-            "{} · {tag} at {sha}\n{}",
-            self.repo,
-            publish_notes.unwrap_or("GitHub will generate the release notes.")
-        );
+        eprintln!("{} · {tag} at {sha}\n{}", self.repo, publish_notes);
         if !self.approve("Publish this GitHub Release and listed files? [y/N]")? {
             return Ok(plan);
         }
@@ -785,25 +778,13 @@ impl Flow<'_> {
             !commands || !self.apply || self.allow_build,
             "Review the tagged build and check commands with versioner release tag, then add --allow-build to --apply if trusted."
         );
-        let paths = git(&[
-            "ls-tree",
-            "--name-only",
-            sha,
-            ".github/release.yml",
-            ".github/release.yaml",
-        ])?;
-        let (source, description) = if !config.changelog {
-            ("disabled", "Release notes are disabled.")
-        } else if paths.is_empty() {
+        let (source, description) = if config.changelog {
             (
                 "tag",
-                "The GitHub Release will use the annotated tag notes.",
+                "The GitHub Release will use the git-cliff notes from the annotated tag.",
             )
         } else {
-            (
-                "github",
-                "GitHub will generate the release notes using the repository configuration.",
-            )
+            ("disabled", "Release notes are disabled.")
         };
         plan["notes_source"] = json!(source);
         plan["packaging"] = json!({"assets":config.assets,"package":config.package});

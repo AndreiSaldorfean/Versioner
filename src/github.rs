@@ -1002,7 +1002,7 @@ pub fn publish(r: &Rules, tag: &str, approved: Option<String>) -> Result<Value> 
     if let Some(approved) = approved {
         ensure!(approved == head, "Review the current tag commit first");
         push_tag(tag, &head, &object)?;
-        let url = create_release(tag, &head, Some(&notes), &[])?;
+        let url = create_release(tag, &head, &notes, &[])?;
         result["published"] = json!(true);
         result["url"] = json!(url);
     }
@@ -1030,18 +1030,23 @@ pub(crate) fn push_tag(tag: &str, head: &str, object: &str) -> Result<()> {
 pub(crate) fn create_release(
     tag: &str,
     head: &str,
-    notes: Option<&str>,
+    notes: &str,
     files: &[PathBuf],
 ) -> Result<String> {
     ensure!(
         api(&format!("commits/{tag}"))?["sha"] == head,
         "Remote tag mismatch"
     );
-    let mut args = vec!["release", "create", tag, "--verify-tag", "--title", tag];
-    match notes {
-        Some(body) => args.extend(["--notes", body]),
-        None => args.push("--generate-notes"),
-    }
+    let mut args = vec![
+        "release",
+        "create",
+        tag,
+        "--verify-tag",
+        "--title",
+        tag,
+        "--notes",
+        notes,
+    ];
     for path in files {
         args.push(path.to_str().context("Expected UTF-8 release file path")?);
     }

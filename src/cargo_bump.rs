@@ -18,6 +18,26 @@ fn replace(raw: &str, item: &Item, next: &str) -> Result<String> {
     Ok(output)
 }
 
+/// A policy-valid, non-bumping chore message for an automatic release commit.
+pub(crate) fn chore_message(r: &Rules, subject: &str, body: &str) -> Result<String> {
+    let c = &r.policy.commit;
+    let mut message = c
+        .format
+        .replace("{type}", "chore")
+        .replace("{scope}", c.scopes.first().map_or("", String::as_str))
+        .replace("{subject}", subject);
+    if matches!(c.body, policy::Body::Required) {
+        message.push_str(&format!("\n\n{body}"));
+    }
+    ensure!(
+        r.check(&message)
+            .context("Policy rejects the automatic release commit. Make it manually instead")?
+            == Bump::None,
+        "Automatic release commits need a non-bumping chore type"
+    );
+    Ok(message)
+}
+
 impl Update {
     pub fn plan(r: &Rules, head: &str, next: &str) -> Result<Self> {
         let raw = git(&["show", &format!("{head}:Cargo.toml")])
@@ -67,23 +87,15 @@ impl Update {
                 files.push(("Cargo.lock", lock.clone(), replace(&lock, token, next)?));
             }
         }
-        let c = &r.policy.commit;
-        let mut message = c
-            .format
-            .replace("{type}", "chore")
-            .replace("{scope}", c.scopes.first().map_or("", String::as_str))
-            .replace("{subject}", &format!("bump version to {next}"));
-        if matches!(c.body, policy::Body::Required) {
-            message.push_str("\n\nAlign the Cargo package with the release tag.");
-        }
-        if !files.is_empty() {
-            ensure!(
-                r.check(&message)
-                    .context("Policy rejects the automatic Cargo commit. Bump manually instead")?
-                    == Bump::None,
-                "Cargo bump needs a non-bumping chore type"
-            );
-        }
+        let message = if files.is_empty() {
+            String::new()
+        } else {
+            chore_message(
+                r,
+                &format!("bump version to {next}"),
+                "Align the Cargo package with the release tag.",
+            )?
+        };
         Ok(Self {
             old,
             files,

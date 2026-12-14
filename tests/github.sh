@@ -64,14 +64,11 @@ case "$*" in
  printf '{"sha":"%s"}\n' "$(git --git-dir=../remote rev-parse 'refs/tags/v0.2.0^{}')" ;;
  'release create v0.2.0 '*)
  test "$4" = "--verify-tag"
- if test -f .git/generate; then
-   test "$7" = "--generate-notes"
-   shift 7
- else
-   test "$7" = "--notes"
-   printf '%s\n' "$8" | grep -q 'feat(core): improve exports'
-   shift 8
- fi
+ test "$7" = "--notes"
+ printf '%s\n' "$8" | grep -q '### Features'
+ printf '%s\n' "$8" | grep -q 'Improve exports'
+ if printf '%s\n' "$8" | grep -q 'Explain exports'; then exit 1; fi
+ shift 8
  test "${1##*/}" = demo-0.2.0.zip
  test -s "$1"
  test "${2##*/}" = manual.txt
@@ -245,22 +242,31 @@ git commit -qm 'docs(docs): explain exports' -m 'Document usage' --allow-empty
 git push -q origin develop
 "$v" release start --milestone 4 -d 'Better exports' --json >.git/start
 grep -Fq '[RELEASE] From v0.1.0 to v0.2.0' .git/start
-grep -Fq 'docs: 1' .git/start
-grep -Fq 'feat: 1' .git/start
+grep -Fq '### Features' .git/start
+grep -Fq 'Improve exports' .git/start
+grep -Fq 'CHANGELOG.md' .git/start
 test ! -f .git/ticket
 printf 'y\n' | script -qec "versioner release start --interactive --milestone 4 -d 'Better exports'" /dev/null
-grep -Fq '## Changelog' .git/ticket
+grep -Fq '### Features' .git/ticket
 test "$(git branch --show-current)" = release/15-0.2.0
-"$v" release pr --json | grep -Fq '"targets":["main"]'
+# The release branch records the same git-cliff notes in CHANGELOG.md.
+git log -1 --format=%s | grep -q 'update changelog for v0.2.0'
+head -1 CHANGELOG.md | grep -q '^# Changelog'
+grep -q '^## v0.2.0' CHANGELOG.md
+grep -q 'Improve exports' CHANGELOG.md
+"$v" release pr --json | grep -Fq '"targets":["main","develop"]'
 "$v" release pr --apply --json </dev/null | grep -q '"created":true'
 grep -Fq 'Release v0.2.0 --body Better exports' .git/pr
-grep -Fq 'docs: 1' .git/pr
+grep -Fq 'Improve exports' .git/pr
 git switch -q main
 git merge -q --no-ff release/15-0.2.0 -m 'Release v0.2.0'
 merge=$(git rev-parse HEAD)
 git commit -qm 'fix(core): later work' -m 'After release' --allow-empty
 git push -q origin main
 git switch -q develop
+# The CHANGELOG.md commit exists only on the release branch, so develop needs it too.
+git merge -q --no-ff release/15-0.2.0 -m 'Merge release v0.2.0 into develop'
+git push -q origin develop
 SOURCE=fork/project "$v" release tag --json | grep -q 'No untagged'
 "$v" release tag --json | grep -q "$merge"
 test -z "$(git tag -l v0.2.0)"
@@ -288,10 +294,6 @@ rm .git/guided-published
 git tag -d v0.2.0
 git switch -q main
 git switch -qc release/20-0.2.0 v0.1.0
-mkdir -p .github
-echo 'changelog: {}' > .github/release.yml
-git add .github/release.yml
-touch .git/generate
 echo 'more exports' >> file
 git commit -qam 'feat(core): improve exports' -m 'Export rows'
 tip=$(git rev-parse HEAD)
@@ -310,8 +312,8 @@ grep -q 'Develop must include' .git/missing-develop
 git --git-dir=../remote update-ref refs/heads/develop "$squash"
 "$v" release tag --json >.git/squash
 grep -q '"method":"verified squash"' .git/squash
-grep -q '"notes_source":"github"' .git/squash
-grep -q 'feat(core): improve exports' .git/squash
+grep -q '"notes_source":"tag"' .git/squash
+grep -q 'Improve exports' .git/squash
 grep -q "\"head\":\"$squash\"" .git/squash
 reject "$v" release tag --apply --json >.git/untrusted
 grep -q -- '--allow-build' .git/untrusted

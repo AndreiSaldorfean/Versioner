@@ -1,5 +1,6 @@
 mod assets;
 mod cargo_bump;
+mod changelog;
 mod diagnostics;
 mod display;
 mod gitflow;
@@ -308,7 +309,7 @@ fn preview_with_main(
     history.extend(release.start_after.as_deref());
     let mut bump = Bump::None;
     let mut commits = vec![];
-    let mut notes = String::new();
+    let mut selected = vec![];
     let recovered = gitflow::recovered_squash(r, &head)?;
     for id in git(&history)?.lines() {
         if recovered.as_deref() == Some(id) {
@@ -329,9 +330,8 @@ fn preview_with_main(
         commits.push(
             json!({"id":id,"title":title,"type":r.header_type(title),"bump":impact,"issues":refs}),
         );
-        if release.changelog && impact != Bump::None {
-            let links = refs.iter().map(|n| format!(" #{n}")).collect::<String>();
-            notes.push_str(&format!("- {title}{links} ({})\n", &id[..8]))
+        if impact != Bump::None {
+            selected.push((id.to_owned(), impact));
         }
     }
     let mut next = version.clone();
@@ -359,6 +359,15 @@ fn preview_with_main(
             "tag {t} already exists"
         );
     }
+    let notes = match &tag {
+        Some(t) if release.changelog => changelog::render(
+            t,
+            &head,
+            base.as_deref().or(release.start_after.as_deref()),
+            &selected,
+        )?,
+        _ => String::new(),
+    };
     let created = publish.is_some();
     if let Some((expected, id)) = publish {
         ensure!(
