@@ -23,7 +23,51 @@ With GitHub CLI installed, download and verify the release in a fresh directory.
 Ensure `~/.local/bin` is on your PATH. Check `versioner --version` and run
 `versioner gui --package` inside a configured repository.
 
-## Try it
+## Everyday commands
+
+Run `versioner --help` for the common workflows and `versioner --help-all`
+for the complete command reference. Use `--json` in scripts. Existing
+automation commands and the commit hook remain available.
+
+For a new GitHub project, run `versioner init --github` once. Review and
+commit the policy on the base branches. See [GitHub setup](GITHUB.md)
+to enable linked issues in an existing project.
+
+### Work on a change
+
+Run `versioner policy` for a summary of the active rules. The help examples
+adapt to this repository. Use `versioner policy --json` for the full policy.
+
+1. With tickets disabled, run `versioner start --title "Add CSV export" --apply`
+   or supply `--slug csv-export`. With tickets enabled, use `versioner start --apply`
+   for a new issue or `versioner start 42 --apply` for an existing one.
+   Omit `--apply` to preview the branch and base.
+2. Stage the intended files with `git add`. Use `versioner commit -m MESSAGE`
+   or pipe a multiline message when a body is required. Add `--dry-run` to review.
+3. Run `versioner finish` to preview the title, destinations and merge method.
+   Without tickets this works locally and includes the manual push and PR
+   commands. With GitHub CLI authenticated and origin set to the matching
+   repository, run `versioner finish --apply` to push and open the PRs.
+
+For a separate checkout, add `--worktree` to start. For example,
+`versioner start --title "Add CSV export" --worktree --apply` creates
+a sibling directory and prints its path. Use `--worktree ../exports`
+for a specific new directory. The current branch, index and working files
+stay in place. Change into the printed directory to do the work.
+The new checkout starts from the configured base, excluding local edits.
+
+After merging, use `versioner sync` to compare base branches with origin.
+With linked issues, `versioner sync 8` checks whether PR #8 can close its
+issue. Add `--apply` to perform the shown action.
+
+### Ship a release
+
+Use `versioner release start --apply`, then `versioner release pr --apply`. After merging
+on GitHub, run `versioner release tag --apply` to tag and publish. See
+[release planning](#release-planning) for details.
+
+## Local validation and automation
+
 
 With Git and a current stable Rust toolchain installed, run these commands from this checkout.
 
@@ -44,6 +88,10 @@ It creates a starter policy at the repository root and records the current HEAD
 as the exclusive history baseline if one exists. Review the main branch and scopes
 before committing the file. See [AGENTS.md](AGENTS.md) for an example agent workflow.
 
+`validate` prints a short result by default. Use `--json` for automation.
+`plan` reports all invalid messages together and exits 1. Its JSON
+`errors` array includes one-based message numbers and reasons.
+
 ## Configure the policy
 
 - Use each placeholder once. Surrounding text is literal. For example, try
@@ -51,8 +99,12 @@ before committing the file. See [AGENTS.md](AGENTS.md) for an example agent work
   `{scope}`. Type and scope names accept ASCII letters, digits, underscores and hyphens.
 - The subject limit counts Unicode characters in the subject alone. Separate the
   body with a blank line. Choose `required`, `optional` or `forbidden`.
-- Assign each type a bump of `none`, `patch`, `minor` or `major`. Use the explicit
-  breaking type for a major change. Footers have no special meaning.
+- Assign each type a bump of `none`, `patch`, `minor` or `major`. Conventional
+  headers such as `feat(core)!: remove v1` and a final `BREAKING CHANGE: description`
+  or `BREAKING-CHANGE: description` footer request a major bump. The explicit
+  breaking type still works. Changelogs omit commits with a bump of `none`.
+- Set `commit.lowercase_subject` to reject uppercase initials and
+  `commit.no_trailing_period` to reject final periods. Both default to false.
 - Branches use a configured type and a lowercase kebab-case description.
   `direct_commits` controls whether the main branch passes the branch check.
 - Set `release.initial` for repositories without matching tags. Tag formats take
@@ -74,8 +126,15 @@ checks and push restrictions on your Git host separately.
 ## Release planning
 
 Run `versioner gui --releases` or `versioner readiness --json`. In Gitflow
-the default view examines **local develop**, even from a feature branch.
-Select Current branch or pass `--current` to review the checked-out branch.
+the default view fetches `origin/develop` and tags, even from a feature branch.
+This updates Git tracking refs and tags without moving local branches or changing
+staged files. If local develop is behind, the preview shows the remote bump.
+Review `versioner sync` and run `versioner sync --apply`
+before preparing. Divergence requires manual reconciliation. If fetching fails,
+the report shows local history and blocks preparation until the refresh succeeds.
+Local commits ahead of origin are included with a warning. Without origin,
+Versioner uses local develop.
+Select Current branch or pass `--current` to review the checked-out branch locally.
 The report is a snapshot. Refresh after changes to Git, issues or CI.
 The largest bump since the last release wins once. Two fixes and a feature
 after 1.2.3 predict 1.3.0. No merge automatically tags or publishes anything.
@@ -104,8 +163,81 @@ Both strategies can require named GitHub check runs. For example, `verify` is
 the test job in this repo. Use exact job names. Missing, pending, skipped or
 failed results block the operation. Push the reviewed commit through your normal
 authorized process before expecting GitHub checks. Authenticate gh and check
-its repository selection. Manual mode with an empty check list needs no
-network for readiness. Ticket enforcement remains independent.
+its repository selection. Manual mode without checks or GitHub integration works offline.
+Doctor exits 1 when the GitHub default differs from `branch.main`.
+Gitflow readiness blocks a missing release or hotfix merge into develop.
+Independent merge commits are fine when both contain the same source tip.
+
+With GitHub enabled, readiness also reports repository merge settings and default branch warnings. Ticket enforcement remains independent.
+
+### Guided GitHub releases in three commands
+
+Each command previews by default, including in a terminal. Previews fetch
+refs and tags. Use `--apply` to execute without prompts, or `--interactive`
+for individual confirmations. Scripts can combine `--json` with `--apply`
+and check the `preview`, `created` and (at publication) `published` fields.
+
+```sh
+versioner release start --apply
+versioner release pr --apply
+# Merge the required PRs on GitHub before continuing.
+versioner release tag --apply
+```
+
+If a release has merged into production without a tag, `readiness` and
+`release start` pause the next release. Run `versioner release tag` to
+review the pending merge. After tagging, rerun `versioner readiness`.
+The offline check recognizes retained release tips and standard Git and
+GitHub release merge titles. Keep the release branch until tagging.
+
+Start reviews the develop tip. Tag reviews the production merge commit,
+which has a different SHA. Check the preview before applying each step.
+`release tag --apply` authorizes tagging, pushing and publishing. If tagged
+assets run build or check commands, review them and explicitly add
+`--allow-build` to trust them. For separate approvals use `--interactive`.
+
+1. Run `versioner release start -d "Improved EX3 output"`. The description is
+   optional. Review the version, commit ID and changes. On confirmation,
+   Versioner fast-forwards local bases where possible, rechecks readiness,
+   and checks out the release branch. Without tickets, this creates a local
+   branch such as `release/0.2.0` and saves the description in local Git
+   configuration for the PR. With tickets, it creates or reuses a release
+   issue and links the branch when configured. For a
+   required tracking milestone, supply `--milestone NUMBER` outside the release
+   milestone.
+
+   For a standalone Rust package add `--bump-cargo` at start to commit
+   the new version in the root Cargo.toml and tracked Cargo.lock on the
+   release branch. The policy must allow a non-bumping chore commit.
+   Update workspaces manually.
+2. Run `versioner release pr` from that branch after any stabilization.
+   On a Gitflow release branch `finish` and `finish --apply` use this same flow.
+   Versioner uses the saved description or a replacement supplied
+   with `-d`. It refreshes the counts and changelog, including non-bumping
+   commits. On confirmation it pushes the release branch and opens
+   `Release v0.2.0` against the configured production branch. It also opens
+   a PR into develop if the release contains changes missing there.
+   **Review and merge the PRs on GitHub with merge commits.** Keep the
+   branch until both destinations contain the release.
+3. Run `versioner release tag` from any branch. Versioner checks merged
+   same-repository release PRs on the production branch, oldest first.
+   It verifies the source tip reached develop and checks the predicted
+   version at the merge itself. In `--interactive` mode, confirm the displayed tag and commit to
+   create a local annotated tag. A separate prompt offers to push that tag.
+   The same command then offers to publish the GitHub Release. It reads
+   `release` in the tagged `versioner.yaml`. When `changelog` is enabled it
+   uses the annotated tag notes, or GitHub-generated notes if the tagged
+   repository contains `.github/release.yml` or `.github/release.yaml`.
+   With `changelog: false`, the release description is empty.
+   Configured `package` and `assets` are built in a temporary checkout of
+   the tagged commit, with separate approval for packaging and running
+   repository commands. Review the upload list before confirming publication.
+
+   Rerun `versioner release tag --interactive` after an interrupted push or publication.
+   New untagged PRs take priority, then the newest matching annotated tag
+   missing a GitHub Release. Existing releases and drafts are left alone.
+   Use `--json` to preview without building, pushing or publishing.
+   If a separate workflow publishes releases, decline the publication prompt.
 
 ### Preparing and stabilizing
 
@@ -190,6 +322,16 @@ package manifests or close milestones on its own.
 
 This repository and new `versioner init` policies use
 [Gitflow](https://www.atlassian.com/git/tutorials/comparing-workflows/gitflow-workflow).
+The examples use main. For master, set `branch.main` to `master` and omit
+`workflow.routes` to derive the matching routes. Init detects master when main
+is absent. Branch creation, start and finish tolerate untracked versioner.yaml
+and AGENTS.md at the repository root. Commit the policy before preparing.
+
+Use `versioner doctor --json` to check the policy, origin branches, gh login,
+issue linking and merge settings. Preview `versioner sync`, then use
+`--apply` to fast-forward existing local branches. Diverged branches and
+branches checked out in other worktrees are skipped.
+
 Keep local main and develop current. Create develop from main once with
 `git branch develop main` if it does not exist. Commit the initial policy before
 enabling the hook. Select a work type in the desktop workflow view to see its route.
@@ -227,6 +369,26 @@ Repeat for the second destination and keep the source branch through tagging.
 Release tagging checks that main ends in a merge whose second parent is
 reachable from develop. Preview considers tags on local main as well as HEAD.
 
+For a squashed GitHub release PR, run `versioner release tag --json` first.
+Versioner verifies that the original PR tip and the production commit have
+identical Git trees and that develop contains either commit. It calculates
+the bump and changelog from the original commits and checks CI on the
+production SHA. Run `versioner release tag --interactive` to confirm that SHA. No history
+rewrite is needed. A different tree requires manual review.
+
+For the legacy local workflow, if a release was accidentally squashed as `Release v1.2.0 (#12)`, retain the
+original release branch. Verify the squash and branch trees match, then review
+a real merge of that branch into the release target using the commands above.
+Versioner omits the duplicate squash only when both parents and the merge have
+identical trees, the retained release branch identifies the version, and
+develop contains the source tip. The preview reports `recovered_squash`.
+No history rewrite is needed. A separate merge into develop can leave the tag
+itself off develop while preserving the correct baseline.
+
+Preview `versioner publish v1.2.0 --json` for a notes-only GitHub release.
+After approval to push the tag and publish, add `--apply --head FULL_SHA`.
+Projects with their own asset publication workflow should follow that workflow.
+
 Branch protection and required checks on the Git host are separate. A local
 hook cannot stop arbitrary pushes, fast-forwards or bypasses. Use a trusted
 policy in CI and validate PR source and target names with `versioner route`.
@@ -250,6 +412,6 @@ before replacing the file. Saving reformats YAML and removes comments.
 Closing the window discards unsaved edits.
 
 GitHub issues uses the current authenticated gh repository. Load open issues
-on demand or review a draft before posting. Release preview reads local history
-without tagging. Agent guide generates text to copy into AGENTS.md. Its options
+on demand or review a draft before posting. The Develop release view refreshes from origin
+without creating a release. Agent guide generates text to copy into AGENTS.md. Its options
 affect the generated text only.

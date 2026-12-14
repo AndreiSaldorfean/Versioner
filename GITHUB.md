@@ -1,13 +1,21 @@
 # GitHub integration
 
-Versioner 0.2.0 uses the authenticated GitHub CLI. Install the new binary before
+Versioner uses the authenticated GitHub CLI. Install the new binary before
 updating the included commit-msg hook. Use `gh auth status` and check that
 `gh repo view` and your Git origin identify the same repository.
 
-## Enable it
+## Pull requests without tickets
 
-In the repository, run `versioner init` only if no versioner.yaml exists.
-Run `versioner gui --github`, select **Connect GitHub issue workflow**, choose
+With `workflow.tickets: false`, use `versioner start --title "Add CSV export" --apply`.
+No GitHub section is required. Use `versioner finish` for a local preview,
+then `versioner finish --apply` to push and open a regular GitHub PR.
+The release commands also work without issues. GitHub writes still require
+an authenticated GitHub CLI and a matching origin.
+
+## Enable issue integration
+
+If the repository has no versioner.yaml, use `versioner init --github`.
+For an existing policy, run `versioner gui --github`, select **Connect GitHub issue workflow**, choose
 the closing policy, and save. Commit the reviewed policy to your base branches
 before starting work. The integration is opt-in. The following settings go
 in the existing policy alongside the commit and release sections.
@@ -29,39 +37,50 @@ workflow:
   merge: merge
 ```
 
-For a repository with master and develop, use `main: master` and
-`gitflow: false`, and remove the fixed Gitflow routes section. Use
+For a repository with master and develop, set `branch.main` to `master`
+and keep Gitflow enabled. Remove `workflow.routes` to derive the routes,
+or use master for the release target and hotfix origin and target. Use
 `--kind feat` for custom workflows whose branch types follow commit types.
 Leave the repository default branch unchanged. Local branch checks still
 use the commit-msg hook. Protect your shared branches separately on GitHub.
 
 ## Work through a ticket
 
-1. Draft a title, goal and acceptance criteria with `versioner ticket`. Use
-   `--milestone 4` to assign a GitHub milestone by number and `--create` to post.
-   An existing issue needs Goal and Acceptance criteria Markdown headings.
-2. Run `versioner start 6 --json` to preview the ticket and branch.
-   Add `--apply` after approval. The default Gitflow type is feature.
-   Use `--kind hotfix` for a production fix or `--slug csv-export` to override
-   the title-derived slug. An explicit alternative is
-   `versioner branch feature/6-csv-export --create --remote`.
-   Remote creation uses GitHub's createLinkedBranch API with the exact base
-   commit, fetches it and checks out a tracking branch. It requires a clean
-   checkout, origin, and matching local and remote bases. With link_branches
-   disabled, start only creates the local branch.
-3. Stage the intended files and review `git diff --cached`. Use
-   `versioner commit --dry-run -m "feat(core): export CSV"`. Omit --dry-run
-   to commit the staged changes. You can also pipe a multiline message on stdin.
-   The new hook supports ordinary git commit. References are added once.
-4. Check `versioner finish --json`. Push the reviewed branch when authorized.
-   Then `versioner finish --create` opens a PR against the validated destination.
-   This command never pushes. For two-target routes use --base main and
-   --base develop in separate calls. Release preparation stays local.
-   Follow it with `versioner links ISSUE --repair` before the first push.
-5. After merging, preview `versioner sync 8` with the PR number and add
-   --apply to close the issue. The branch issue must match an explicit
-   Refs or Closes line or an existing native link. Unmerged and fork PRs
-   cannot close issues via this command.
+1. Run `versioner start --apply` to enter a title, goal and acceptance
+   criteria and create an issue with its branch. For example, to supply
+   the same fields in a script, use
+
+   ```sh
+   versioner start --apply --title "Add CSV export" \
+     --goal "Support offline reporting" --acceptance "Export all visible rows"
+   ```
+
+   Add `--milestone 4` if required. To start from an existing issue, use
+   `versioner start 6 --apply`. The issue needs Goal and Acceptance criteria
+   Markdown headings. Omit `--apply` to preview. A new draft shows
+   `{issue}` in place of the number GitHub will assign.
+   Use `--kind hotfix` for a production fix or `--slug csv-export` to
+   override the default four-word limit. Add `--worktree` to keep the current
+   checkout intact, for example `versioner start 6 --worktree --apply`.
+   For linked branches the CLI
+   refreshes the selected base, stops if it has diverged, creates the
+   GitHub link and switches to the tracking branch. If you only need
+   the ticket, `versioner ticket` is still available.
+2. Stage the intended files and review `git diff --cached`. Use
+   `versioner commit -m "feat(core): export CSV"` or pipe a multiline
+   message. Use `--dry-run` for a preview. The commit hook also supports
+   ordinary git commit. Issue references are added once.
+3. Preview with `versioner finish`. Run `versioner finish --apply` to
+   push the reviewed branch and open the required PRs. Versioner reuses
+   matching open PRs and skips destinations containing the branch tip.
+   Supply `--base NAME` to select one destination. The title comes from the
+   highest-bump valid branch commit or the issue title. The older
+   `finish --create` still requires an already pushed branch.
+   On release branches `finish` delegates to `versioner release pr`. Add `--apply` to push and open the required PRs.
+4. Review and merge the PRs on GitHub. After merging, `versioner sync 8`
+   checks whether PR #8 can close its issue. Add `--apply` to close it
+   when eligible. Without a PR number, `versioner sync --apply` only
+   fast-forwards local base branches.
 
 ## Existing work and native links
 
