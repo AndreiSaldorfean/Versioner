@@ -23,6 +23,27 @@ With GitHub CLI installed, download and verify the release in a fresh directory.
 Ensure `~/.local/bin` is on your PATH. Check `versioner --version` and run
 `versioner gui --package` inside a configured repository.
 
+Release notes are rendered by [git-cliff](https://git-cliff.org). Install it
+with `cargo install git-cliff --locked` or your package manager. With
+`release.changelog: true`, Versioner refuses to preview or tag a release while
+git-cliff is missing. Set `changelog: false` to release without notes.
+
+## Release notes
+
+Versioner decides the next version and exactly which commits belong to a
+release: the commits whose type bumps the version, excluding merges.
+git-cliff only formats them, grouped into breaking changes, features and fixes
+with `Refs #N` footers linked. The same text is used for the release issue,
+the release PRs, `CHANGELOG.md`, the annotated tag and the GitHub Release.
+
+To change the layout, commit a `cliff.toml` with a `[changelog]` section.
+Versioner reads it from the released commit and keeps its templates, but
+always supplies the `[git]` commit selection and drops `[remote]` and `[bump]`
+so notes stay offline and match the version. Avoid dates in the template:
+Versioner compares regenerated notes with the release issue on retries.
+`.cliffignore` and `GIT_CLIFF_*` variables are not applied; if git-cliff ever
+selects different commits, the release stops.
+
 ## Everyday commands
 
 Run `versioner --help` for the common workflows and `versioner --help-all`
@@ -210,11 +231,15 @@ assets run build or check commands, review them and explicitly add
    the new version in the root Cargo.toml and tracked Cargo.lock on the
    release branch. The policy must allow a non-bumping chore commit.
    Update workspaces manually.
+
+   With `changelog: true`, start also commits the git-cliff notes to the top
+   of `CHANGELOG.md` on the release branch as a non-bumping chore commit, so
+   the changelog is reviewed and tagged with the release. Rerunning skips a
+   section that is already present.
 2. Run `versioner release pr` from that branch after any stabilization.
    On a Gitflow release branch `finish` and `finish --apply` use this same flow.
    Versioner uses the saved description or a replacement supplied
-   with `-d`. It refreshes the counts and changelog, including non-bumping
-   commits. On confirmation it pushes the release branch and opens
+   with `-d`. It refreshes the git-cliff notes. On confirmation it pushes the release branch and opens
    `Release v0.2.0` against the configured production branch. It also opens
    a PR into develop if the release contains changes missing there.
    **Review and merge the PRs on GitHub with merge commits.** Keep the
@@ -226,8 +251,7 @@ assets run build or check commands, review them and explicitly add
    create a local annotated tag. A separate prompt offers to push that tag.
    The same command then offers to publish the GitHub Release. It reads
    `release` in the tagged `versioner.yaml`. When `changelog` is enabled it
-   uses the annotated tag notes, or GitHub-generated notes if the tagged
-   repository contains `.github/release.yml` or `.github/release.yaml`.
+   uses the git-cliff notes stored in the annotated tag.
    With `changelog: false`, the release description is empty.
    Configured `package` and `assets` are built in a temporary checkout of
    the tagged commit, with separate approval for packaging and running
