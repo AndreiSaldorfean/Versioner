@@ -41,6 +41,14 @@ printf 'fix(bad): scope\n\nWhy' | reject "$v" validate
 printf '%s' '["fix(cli): handle errors\n\nWhy","breaking(core): drop v1\n\nWhy"]' | "$v" plan --json | grep -q '"bump":"major"'
 printf 'feat(core)!: remove api\n\nWhy' | "$v" validate | grep -q '^Valid commit (version bump: major)'
 printf 'fix(core): change api\n\nWhy\n\nBREAKING CHANGE: remove api' | "$v" validate --json | grep -q '"bump":"major"'
+# Trailers after the footer, or text on its next line, must not hide the bump.
+for footer in 'BREAKING CHANGE: x\n\nRefs #3' 'BREAKING-CHANGE: x\n\nCo-Authored-By: A <a@example.org>' \
+ 'BREAKING CHANGE: x\nRefs #3' 'BREAKING CHANGE:\n- remove api' 'BREAKING CHANGE: x\r\n\r\nRefs #3'; do
+ printf "fix(core): change api\n\n$footer\n" | "$v" validate --json | grep -q '"bump":"major"'
+done
+for prose in 'This is no BREAKING CHANGE: really' 'BREAKING CHANGE:' 'BREAKING CHANGES: none'; do
+ printf "fix(core): change api\n\n$prose\n" | "$v" validate --json | grep -q '"bump":"patch"'
+done
 printf '%s' '["fix(ui): wrong","fix(core):missing space","feat(core): ok\n\nWhy"]' | reject "$v" plan --json > .git/errors
 grep -q '"message":1' .git/errors
 grep -q '"message":2' .git/errors
@@ -232,3 +240,67 @@ CHECK=success
 git switch -q develop
 "$v" preview --json | grep -q '"current":"0.1.1"'
 "$v" preview --json | grep -q '"tag":null'
+
+# Release tags sit on main. Clones and CI may have only origin/main, and a local
+# main may be behind it. Neither may make Versioner predict a released version.
+mkdir "$repo/clone-test"
+cd "$repo/clone-test"
+git init -q --bare origin.git
+git init -q -b main client
+cd client
+git config user.name Tester
+git config user.email test@example.org
+"$v" init
+git add versioner.yaml
+git commit -qm 'chore(core): initialize' -m Why
+git tag v0.1.0
+git switch -qc develop
+git commit -qm 'feat(core): add api' -m Why --allow-empty
+git switch -q main
+git merge -q --no-ff develop -m 'Merge release'
+git tag v0.2.0
+git remote add origin ../origin.git
+git push -q origin main develop --tags
+git switch -q develop
+released() {
+ "$v" preview --json >.git/preview
+ grep -q '"current":"0.2.0"' .git/preview
+ grep -q '"tag":null' .git/preview
+}
+released
+git branch -qf main v0.1.0
+released
+git branch -qD main
+released
+git switch -q --detach origin/develop
+released
+git switch -q develop
+"$v" readiness --current --json | grep -q '"current":"0.2.0"'
+git commit -qm 'feat(core): replace api' -m 'BREAKING CHANGE: call open() first
+then read()' -m 'Refs #3' --allow-empty
+git commit -qm 'fix(core): drop flags' -m 'BREAKING CHANGE:
+- remove --old
+- remove --older' --allow-empty
+git commit -qm 'fix(core): plain fix' -m 'Ordinary body' --allow-empty
+"$v" preview --json >.git/preview
+grep -q '"tag":"v1.0.0"' .git/preview
+# Notes explain what breaks, below the commit that breaks it.
+grep -Fq ')\n  - call open() first\n    then read()\n- **core:** Drop flags' .git/preview
+grep -Fq ')\n  - remove --old\n  - remove --older\n\n### Fixes' .git/preview
+if grep -q 'Ordinary body' .git/preview; then exit 1; fi
+# A detached checkout gets advice instead of a raw Git error.
+git switch -q --detach
+reject "$v" readiness --current --json >.git/detached
+grep -q 'No branch is checked out' .git/detached
+"$v" preview --json | grep -q '"tag":"v1.0.0"'
+git switch -q develop
+git update-ref -d refs/remotes/origin/main
+reject "$v" preview --json >.git/preview
+grep -q 'git fetch --tags origin' .git/preview
+
+# hook reads its file argument and ignores stdin.
+git switch -qc feature/use-file
+printf 'fix(core): read file\n\nWhy\n# comment\n' >.git/message
+printf 'invalid' | "$v" hook .git/message
+printf 'invalid\n' >.git/message
+printf 'fix(core): read file\n\nWhy\n' | reject "$v" hook .git/message

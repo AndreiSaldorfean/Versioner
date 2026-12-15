@@ -44,6 +44,9 @@ Versioner compares regenerated notes with the release issue on retries.
 `.cliffignore` and `GIT_CLIFF_*` variables are not applied; if git-cliff ever
 selects different commits, the release stops.
 
+The text of each `BREAKING CHANGE:` footer appears below its commit. A custom
+template can read it as the list `commit.extra.breaking`.
+
 ## Everyday commands
 
 Run `versioner --help` for the common workflows and `versioner --help-all`
@@ -121,8 +124,10 @@ before committing the file. See [AGENTS.md](AGENTS.md) for an example agent work
 - The subject limit counts Unicode characters in the subject alone. Separate the
   body with a blank line. Choose `required`, `optional` or `forbidden`.
 - Assign each type a bump of `none`, `patch`, `minor` or `major`. Conventional
-  headers such as `feat(core)!: remove v1` and a final `BREAKING CHANGE: description`
-  or `BREAKING-CHANGE: description` footer request a major bump. The explicit
+  headers such as `feat(core)!: remove v1` and a `BREAKING CHANGE: description`
+  or `BREAKING-CHANGE: description` footer request a major bump. The footer must start
+  a line in the body. Trailers such as `Refs #12` may follow it, with or without a blank line.
+  Release notes show the description below the commit, so write what users need to change. The explicit
   breaking type still works. Changelogs omit commits with a bump of `none`.
 - Set `commit.lowercase_subject` to reject uppercase initials and
   `commit.no_trailing_period` to reject final periods. Both default to false.
@@ -250,7 +255,9 @@ assets run build or check commands, review them and explicitly add
    version at the merge itself. A release takes its version from the branch
    name. A hotfix takes the version predicted at its merge and must be a
    patch bump. Merges already shipped in a later tag are skipped, and an
-   untagged hotfix blocks `release start` like an untagged release. In `--interactive` mode, confirm the displayed tag and commit to
+   untagged hotfix blocks `release start` like an untagged release. A hotfix
+   with a feature or breaking change is never tagged itself. Run `release start`
+   to ship it in the next release from develop. In `--interactive` mode, confirm the displayed tag and commit to
    create a local annotated tag. A separate prompt offers to push that tag.
    The same command then offers to publish the GitHub Release. It reads
    `release` in the tagged `versioner.yaml`. When `changelog` is enabled it

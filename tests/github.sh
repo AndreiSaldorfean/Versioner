@@ -60,7 +60,8 @@ case "$*" in
  if test -f .git/hotfix-pr; then cat .git/hotfix-pr; exit; fi
  printf '[{"merged_at":"today","number":16,"merge_commit_sha":"%s","head":{"ref":"release/15-0.2.0","sha":"%s","repo":{"full_name":"%s"}},"base":{"ref":"main","repo":{"full_name":"demo/project"}}}]\n' "$(git rev-parse main~1)" "$(git rev-parse release/15-0.2.0)" "${SOURCE:-demo/project}" ;;
  'api --paginate repos/{owner}/{repo}/releases?per_page=100')
- if test -f .git/guided-published; then echo '[{"tag_name":"v0.2.0"}]'; else echo '[]'; fi ;;
+ if test -f .git/releases; then cat .git/releases
+ elif test -f .git/guided-published; then echo '[{"tag_name":"v0.2.0"}]'; else echo '[]'; fi ;;
  'api repos/{owner}/{repo}/commits/v0.2.0')
  printf '{"sha":"%s"}\n' "$(git --git-dir=../remote rev-parse 'refs/tags/v0.2.0^{}')" ;;
  'release create v0.2.0 '*)
@@ -354,3 +355,52 @@ test "$(git rev-parse 'v0.2.1^{}')" = "$hmerge"
 test -z "$(git ls-remote origin refs/tags/v0.2.1)"
 # Resuming finds the hotfix tag that has no GitHub Release yet.
 "$v" release tag --json | grep -q 'Existing tag v0.2.1'
+
+# Breaking bumps. An earlier fixture left an unrelated v1.0.0 tag.
+git tag -d v1.0.0
+git push -q origin :refs/tags/v1.0.0
+echo '[{"tag_name":"v0.2.0"},{"tag_name":"v0.2.1"}]' >.git/releases
+# Merge branch $2 into main and develop as PR $1 and expose it to the mock.
+land() {
+ git switch -q main
+ git merge -q --no-ff "$2" -m "Merge pull request #$1 from demo/$2"
+ merged=$(git rev-parse HEAD)
+ git push -q origin main
+ git switch -q develop
+ git merge -q --no-ff "$2" -m "Merge $2 into develop"
+ git push -q origin develop
+ entry=$(printf '{"merged_at":"today","number":%s,"merge_commit_sha":"%s","head":{"ref":"%s","sha":"%s","repo":{"full_name":"demo/project"}},"base":{"ref":"main","repo":{"full_name":"demo/project"}}}' "$1" "$merged" "$2" "$(git rev-parse "$2")")
+ sed -i "s|]\$|,$entry]|" .git/hotfix-pr
+}
+# A breaking release PR is tagged like any other release.
+git commit -qm 'feat(core)!: drop old rows' -m 'Remove the format' --allow-empty
+git push -q origin develop
+git switch -qc release/40-1.0.0
+land 40 release/40-1.0.0
+"$v" release tag --json >.git/breaking
+grep -q '"tag":"v1.0.0"' .git/breaking
+grep -q '"kind":"release"' .git/breaking
+grep -q 'Breaking changes' .git/breaking
+git tag -a v1.0.0 -m 'Release v1.0.0' "$merged"
+echo '[{"tag_name":"v0.2.0"},{"tag_name":"v0.2.1"},{"tag_name":"v1.0.0"}]' >.git/releases
+
+# Hotfixes stay patch-only. A breaking one must not be tagged, but it must
+# not block the normal release that ships it either.
+git switch -q main
+git switch -qc hotfix/41-change-rows
+git commit -qm 'fix(core)!: change rows' -m 'Break the format' --allow-empty
+land 41 hotfix/41-change-rows
+reject "$v" release tag --json >.git/breaking
+grep -q 'Hotfix PR #41 needs a major release (v2.0.0)' .git/breaking
+"$v" release start --milestone 4 --json >.git/breaking
+grep -q '"tag":"v2.0.0"' .git/breaking
+grep -q 'Change rows' .git/breaking
+git switch -qc release/42-2.0.0
+git commit -qm 'docs(docs): describe the new rows' -m 'Prepare the release' --allow-empty
+land 42 release/42-2.0.0
+"$v" release tag --json >.git/breaking
+grep -q '"tag":"v2.0.0"' .git/breaking
+grep -q '"pr":42' .git/breaking
+grep -q "\"head\":\"$merged\"" .git/breaking
+# The notes keep the breaking change although production already had it.
+grep -q 'Change rows' .git/breaking

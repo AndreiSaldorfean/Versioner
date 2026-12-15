@@ -255,7 +255,14 @@ fn clean_tree(allow_setup: bool) -> Result<()> {
     Ok(())
 }
 fn current() -> Result<String> {
-    git(&["symbolic-ref", "--short", "HEAD"])
+    git(&["symbolic-ref", "--quiet", "--short", "HEAD"]).or_else(|_| {
+        // A quiet failure means detached. Report anything else, such as running
+        // outside a repository, as Git describes it.
+        let head = git(&["rev-parse", "--short", "HEAD"])?;
+        anyhow::bail!(
+            "No branch is checked out (detached HEAD at {head}). Run git switch BRANCH first. To check this commit as is, use versioner preview."
+        )
+    })
 }
 fn check_branch(r: &Rules, name: &str) -> Result<Value> {
     r.check_branch(name)?;
@@ -268,8 +275,23 @@ fn preview(r: &Rules, publish: Option<(String, String)>) -> Result<Value> {
     preview_at(r, publish, git(&["rev-parse", "HEAD"])?)
 }
 fn preview_at(r: &Rules, publish: Option<(String, String)>, head: String) -> Result<Value> {
-    let main_ref = format!("refs/heads/{}", r.policy.branch.main);
-    preview_with_main(r, publish, head, &main_ref)
+    preview_with_main(r, publish, head, &production_ref(r)?)
+}
+/// The production branch to read release tags from. Fresh clones and CI may
+/// only have origin's copy, and a local copy may be behind it.
+fn production_ref(r: &Rules) -> Result<String> {
+    let main = &r.policy.branch.main;
+    let local = format!("refs/heads/{main}");
+    let remote = format!("refs/remotes/origin/{main}");
+    let exists = |name: &str| git(&["rev-parse", "--verify", "--quiet", name]).is_ok();
+    Ok(match (exists(&local), exists(&remote)) {
+        (true, true) if git(&["merge-base", "--is-ancestor", &local, &remote]).is_ok() => remote,
+        (false, true) => remote,
+        (false, false) if r.gitflow() => anyhow::bail!(
+            "Branch {main} not found locally or on origin. Release tags are read from it. Run git fetch --tags origin +{local}:{remote}"
+        ),
+        _ => local,
+    })
 }
 fn preview_with_main(
     r: &Rules,
@@ -485,7 +507,13 @@ fn run(action: Action, json_output: bool) -> Result<Value> {
                 return Ok(json!({"valid":true,"merge":true}));
             }
             check_branch(&r, &branch)?;
-            let msg = io::read_to_string(io::stdin())?;
+            // Read the file itself. A custom hook may leave stdin open.
+            let stripped = Command::new("git")
+                .args(["stripspace", "--strip-comments"])
+                .stdin(fs::File::open(&file).context("cannot read commit message file")?)
+                .output()?;
+            ensure!(stripped.status.success(), "git stripspace failed");
+            let msg = String::from_utf8(stripped.stdout)?;
             let updated = github::message(&r, &branch, &msg)?;
             if updated != msg.trim_end() {
                 fs::write(file, format!("{updated}\n"))?;
