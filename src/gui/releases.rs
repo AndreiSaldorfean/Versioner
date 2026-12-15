@@ -261,6 +261,15 @@ impl Editor {
             }
             return;
         };
+        if let Some(message) = info["pending_release"]["message"].as_str() {
+            // This report has no version plan. The merged release comes first.
+            panel().show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                ui.colored_label(C::LIGHT_YELLOW, "A merged release is waiting for its tag");
+                ui.label(message);
+            });
+            return;
+        }
         let ready = info["ready"] == true;
         let head = info["head"].as_str().unwrap();
         let idle = info["tag"].is_null() && info["blockers"] == json!(["No version bump pending"]);
@@ -554,4 +563,22 @@ fn release_action_follows_the_reviewed_branch() {
             Step::Guide(_)
         ));
     }
+}
+
+// readiness leaves out the version plan while a merged release has no tag.
+#[test]
+fn pending_release_report_is_shown() -> Result<()> {
+    let mut p = Rules::parse(include_str!("../default.yaml"))?.policy;
+    let mut editor = Editor {
+        dashboard: Dashboard::new(&p),
+        ..Default::default()
+    };
+    editor.dashboard.snapshot = format!("Auto {}", serde_yaml::to_string(&p)?);
+    editor.output = json!({"branch":"develop","head":"a".repeat(40),"ready":false,"pending_release":{"tag":"v1.0.0","message":"Release v1.0.0 is untagged"},
+        "blockers":["Release v1.0.0 is untagged"],"warnings":[],"tag":null,"next":null,"commits":[],"changelog":"","created":false,"checkout":"develop"}).to_string();
+    let ctx = egui::Context::default();
+    let mut output = ctx.run_ui(Default::default(), |ui| editor.release(ui, &mut p));
+    output.textures_delta.clear();
+    assert!(editor.pending.is_none());
+    Ok(())
 }
