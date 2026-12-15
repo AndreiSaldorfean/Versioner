@@ -82,14 +82,14 @@ pub struct Release {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub assets: Option<crate::assets::Recipe>,
 }
-#[derive(Serialize, Deserialize, PartialEq)]
+#[derive(Serialize, Deserialize, PartialEq, Copy, Clone)]
 #[serde(rename_all = "lowercase")]
 pub enum Body {
     Required,
     Optional,
     Forbidden,
 }
-#[derive(Serialize, Deserialize, PartialEq, Eq, PartialOrd, Ord, Copy, Clone)]
+#[derive(Serialize, Deserialize, PartialEq, Eq, PartialOrd, Ord, Copy, Clone, Debug)]
 #[serde(rename_all = "lowercase")]
 pub enum Bump {
     None,
@@ -503,7 +503,7 @@ impl Policy {
                 "Commits   {} (subject up to {}, body {})",
                 c.format,
                 c.max_subject_length,
-                serde_json::to_value(&c.body)
+                serde_json::to_value(c.body)
                     .map_or_else(|_| "?".into(), |v| v.as_str().unwrap_or("?").to_owned())
             ),
             if c.scopes.is_empty() {

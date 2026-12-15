@@ -304,3 +304,31 @@ printf 'fix(core): read file\n\nWhy\n# comment\n' >.git/message
 printf 'invalid' | "$v" hook .git/message
 printf 'invalid\n' >.git/message
 printf 'fix(core): read file\n\nWhy\n' | reject "$v" hook .git/message
+# The preview names what breaks, and leaves the list empty when nobody wrote it down.
+notes=$(mktemp -d)
+trap 'rm -rf "$repo" "$notes"' EXIT
+cd "$notes"
+git init -q -b main
+git config user.name Tester
+git config user.email test@example.org
+"$v" init
+git add versioner.yaml
+git commit -qm 'chore(core): add the policy
+
+Why'
+git commit -q --allow-empty -m 'feat(core): return a list
+
+Why
+
+BREAKING CHANGE: read() now returns a list.
+Use read()[0].'
+git commit -q --allow-empty -m 'feat(cli)!: rename a flag
+
+Why'
+git commit -q --allow-empty -m 'breaking(core): drop v1
+
+Why'
+"$v" preview --json > "$notes/.git/preview"
+grep -Fq '"breaking":["read() now returns a list.\nUse read()[0]."],"bump":"major"' "$notes/.git/preview"
+test "$(grep -o '"breaking":\[\],"bump":"major"' "$notes/.git/preview" | wc -l)" = 2
+grep -q '"breaking":\[\],"bump":"none"' "$notes/.git/preview"

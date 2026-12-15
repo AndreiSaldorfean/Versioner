@@ -15,7 +15,7 @@ an authenticated GitHub CLI and a matching origin.
 ## Enable issue integration
 
 If the repository has no versioner.yaml, use `versioner init --github`.
-For an existing policy, run `versioner gui --github`, select **Connect GitHub issue workflow**, choose
+For an existing policy, run `versioner gui --github`, select **Connect branches and pull requests to issues**, choose
 the closing policy, and save. Commit the reviewed policy to your base branches
 before starting work. The integration is opt-in. The following settings go
 in the existing policy alongside the commit and release sections.
