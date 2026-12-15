@@ -33,7 +33,7 @@ if "$v" preview 2>.git/error; then exit 1; fi
 grep -q 'Do not rewrite' .git/error
 git merge -q --no-ff release/0.1.0 -m 'Merge reviewed release'
 "$v" preview --json | grep -q "\"recovered_squash\":\"$squash\""
-"$v" release --head "$(git rev-parse HEAD)" --tag v0.1.0
+"$v" release --head "$(git rev-parse HEAD)" --tag v0.1.0 --apply
 "$v" readiness --json | grep -q '"current":"0.1.0"'
 if "$v" readiness --json | grep -q 'Missing merge'; then exit 1; fi
 git init -q --bare .git/remote

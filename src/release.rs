@@ -76,44 +76,26 @@ fn text<'a>(v: &'a Value, key: &str) -> Result<&'a str> {
         .with_context(|| format!("Missing {key} in release data"))
 }
 
-fn notes(preview: &Value, production: &str) -> Result<String> {
-    let history = git(&[
-        "rev-list",
-        "--no-merges",
-        text(preview, "head")?,
-        "--not",
-        production,
-    ])?;
-    let ahead = history.lines().collect::<std::collections::BTreeSet<_>>();
-    let mut counts = BTreeMap::new();
-    let mut changes = String::new();
-    let commits = preview["commits"].as_array().context("missing changes")?;
-    let mut total = 0;
-    for c in commits {
-        if !ahead.contains(text(c, "id")?) {
-            continue;
-        }
-        total += 1;
-        *counts.entry(text(c, "type")?).or_insert(0usize) += 1;
-        changes.push_str(&format!(
-            "- {} ({})\n",
-            text(c, "title")?,
-            &text(c, "id")?[..8]
-        ));
+/// Notes for every previewed change since the last release, rendered by
+/// git-cliff. Some may already be on production through an untagged hotfix.
+fn notes(r: &Rules, preview: &Value) -> Result<String> {
+    if !r.policy.release.changelog {
+        return Ok(String::new());
     }
-    ensure!(
-        total > 0,
-        "No changes ahead of production. Check versioner release tag for a pending release."
-    );
-    let stats = counts
-        .iter()
-        .map(|(k, n)| format!("{k}: {n}"))
-        .collect::<Vec<_>>()
-        .join(" · ");
-    Ok(format!(
-        "## Statistics\n{total} {} · {stats}\n\n## Changelog\n{changes}",
-        if total == 1 { "commit" } else { "commits" }
-    ))
+    let commits = preview["commits"].as_array().context("missing changes")?;
+    let mut selected = vec![];
+    for c in commits {
+        let bump: Bump = serde_json::from_value(c["bump"].clone())?;
+        if bump != Bump::None {
+            selected.push((text(c, "id")?.to_owned(), bump));
+        }
+    }
+    crate::changelog::render(
+        text(preview, "tag")?,
+        text(preview, "head")?,
+        preview["base"].as_str(),
+        &selected,
+    )
 }
 
 fn description(input: Option<&str>) -> Result<String> {
@@ -251,7 +233,8 @@ impl Flow<'_> {
 
     fn start(&self, desc: Option<&str>, milestone: Option<u64>, bump_cargo: bool) -> Result<Value> {
         let r = self.r;
-        if let Some(pending) = pending_merge(r, &self.main)? {
+        let (pending, deferred) = pending_merge(r, &self.main)?;
+        if let Some(pending) = pending {
             anyhow::bail!("{}", text(&pending, "message")?);
         }
         let linked = r.policy.github.as_ref().is_some_and(|g| g.link_branches);
@@ -272,6 +255,19 @@ impl Flow<'_> {
             "Keep the tracking issue outside the release milestone"
         );
         let p = self.preview(&self.develop)?;
+        // A deferred hotfix is already on production but still needs a release.
+        ensure!(
+            deferred
+                || !git(&[
+                    "rev-list",
+                    "--no-merges",
+                    &self.develop,
+                    "--not",
+                    &self.main
+                ])?
+                .is_empty(),
+            "No changes ahead of production. Check versioner release tag for a pending release."
+        );
         let tag = text(&p, "tag")?;
         let from = r
             .policy
@@ -282,7 +278,7 @@ impl Flow<'_> {
         let body = format!(
             "## Goal\n{}Release {tag} from develop.\n\n## Acceptance criteria\n- [ ] Merge the reviewed release and tag {tag}.\n\n{}",
             description(desc)?,
-            notes(&p, &self.main)?
+            notes(r, &p)?
         );
         let mut plan = json!({"commits":p["commits"],"bump":p["bump"],"current":p["current"],"next":p["next"],"milestone":milestone,"tag":tag,"head":self.develop,"title":title,"body":body,"created":false,
             "summary":format!("{title}\n\n{body}")});
@@ -290,7 +286,7 @@ impl Flow<'_> {
             pages("issues?state=open&per_page=100")?
         } else {
             let branch = format!("release/{}", text(&p, "next")?);
-            let body = format!("{}{}", description(desc)?, notes(&p, &self.main)?);
+            let body = format!("{}{}", description(desc)?, notes(r, &p)?);
             plan["branch"] = json!(branch);
             plan["issue"] = Value::Null;
             plan["title"] = json!(format!("Release {tag}"));
@@ -373,6 +369,12 @@ impl Flow<'_> {
             }
             None
         };
+        let record = crate::changelog::Update::plan(r, &self.develop, tag, &notes(r, &p)?)?;
+        if record.is_some() {
+            instructions
+                .push_str("\nCommit the git-cliff notes to CHANGELOG.md on the release branch.");
+            plan["changelog_file"] = json!("CHANGELOG.md");
+        }
         plan["summary"] = json!(format!("{}\n{instructions}", text(&plan, "summary")?));
         if let Ok(local) = git(&["rev-parse", "--verify", "refs/heads/develop"]) {
             git(&["merge-base", "--is-ancestor", &local, &self.develop]).context(
@@ -454,6 +456,12 @@ impl Flow<'_> {
             update.commit(r,branch,&self.develop).context("Release branch created. Review git status and complete the Cargo bump before opening PRs")?;
             plan["branch_head"] = json!(git(&["rev-parse", "HEAD"])?);
         }
+        if let Some(update) = record {
+            update.commit(r, branch).context(
+                "Release branch created. Review git status and commit CHANGELOG.md before opening PRs",
+            )?;
+            plan["branch_head"] = json!(git(&["rev-parse", "HEAD"])?);
+        }
         let prefix = issue
             .map(|id| format!("Ticket #{id} · "))
             .unwrap_or_default();
@@ -465,7 +473,7 @@ impl Flow<'_> {
         ));
         if let Some(head) = plan["branch_head"].as_str() {
             plan["summary"] = json!(format!(
-                "Cargo version {next} at {head}\n{}",
+                "Release branch prepared for {next} at {head}\n{}",
                 text(&plan, "summary")?
             ));
         }
@@ -512,7 +520,7 @@ impl Flow<'_> {
         let body = format!(
             "{}{}{reference}\nUse Create a merge commit.",
             description(desc.or(inherited).or(saved.as_deref()))?,
-            notes(&p, &self.main)?
+            notes(r, &p)?
         );
         let mut targets = Vec::new();
         for (base, tip) in [
@@ -557,26 +565,42 @@ impl Flow<'_> {
         let merges = release_merges(r, &self.repo)?;
         let releases = pages("releases?per_page=100")?;
         let mut pending = None;
+        let mut deferred = None;
         // Walk production history in order, even when the branch advanced after review.
         for sha in git(&["rev-list", "--reverse", "--first-parent", &self.main])?.lines() {
-            let Some((tag, pr)) = merges.get(sha) else {
+            let Some((named, pr)) = merges.get(sha) else {
                 continue;
             };
-            let reference = format!("refs/tags/{tag}");
-            git(&["check-ref-format", &reference])?;
-            if let Ok(existing) =
-                git(&["rev-parse", "--verify", &format!("{reference}^{{commit}}")])
-            {
-                ensure!(
-                    existing == sha,
-                    "{tag} already points to a different commit. Review tag history."
-                );
-                if !releases.iter().any(|entry| entry["tag_name"] == *tag)
-                    && git(&["cat-file", "-t", &reference])? == "tag"
+            let kind = if named.is_some() { "Release" } else { "Hotfix" };
+            // A hotfix has no version in its name. Use a stable tag already on
+            // the merge, otherwise predict one below.
+            let known = named.clone().or_else(|| {
+                stable_tags(r, &["--points-at", sha])
+                    .ok()?
+                    .into_iter()
+                    .next()
+            });
+            if let Some(tag) = &known {
+                let reference = format!("refs/tags/{tag}");
+                git(&["check-ref-format", &reference])?;
+                if let Ok(existing) =
+                    git(&["rev-parse", "--verify", &format!("{reference}^{{commit}}")])
                 {
-                    // Prefer a new release over filling an older gap on GitHub.
-                    pending = Some((tag, pr, sha.to_owned()));
+                    ensure!(
+                        existing == sha,
+                        "{tag} already points to a different commit. Review tag history."
+                    );
+                    if !releases.iter().any(|entry| entry["tag_name"] == *tag)
+                        && git(&["cat-file", "-t", &reference])? == "tag"
+                    {
+                        // Prefer a new release over filling an older gap on GitHub.
+                        pending = Some((tag.clone(), pr, sha.to_owned()));
+                    }
+                    continue;
                 }
+            }
+            if !stable_tags(r, &["--contains", sha])?.is_empty() {
+                // A later release already shipped this merge.
                 continue;
             }
             let parents = git(&["show", "-s", "--format=%P", sha])?;
@@ -597,25 +621,42 @@ impl Flow<'_> {
             // A squash has a generated message. Compute its impact from the PR
             // commits, but always run CI checks and create the tag on production.
             let mut p = preview_with_main(r, None, source.to_owned(), sha)?;
-            ensure!(
-                p["tag"] == *tag,
-                "Release branch proposes {tag}, but history predicts {}. Review manually.",
-                p["tag"]
-            );
-            let body = if r.policy.release.changelog {
-                notes(&p, parents[0])?
-            } else {
-                String::new()
+            if named.is_none() && p["bump"] != "patch" {
+                // Only a normal release can ship this merge. Keep walking, since
+                // a later release PR may already contain it.
+                if p["bump"] != "none" {
+                    deferred = Some(format!(
+                        "Hotfix PR #{} needs a {} release ({}), but hotfixes are patch-only. Run versioner release start to ship it from develop.",
+                        pr["number"],
+                        text(&p, "bump")?,
+                        text(&p, "tag")?
+                    ));
+                }
+                continue;
+            }
+            let tag = match &known {
+                Some(tag) => {
+                    ensure!(
+                        p["tag"] == *tag,
+                        "Release branch proposes {tag}, but history predicts {}. Review manually.",
+                        p["tag"]
+                    );
+                    tag.clone()
+                }
+                None => text(&p, "tag")?.to_owned(),
             };
+            let tag = &tag;
+            let body = notes(r, &p)?;
             p["head"] = json!(sha);
-            readiness::require(&readiness::assess(r, p, false)?)?;
+            readiness::require(&readiness::assess(r, p, named.is_none())?)?;
             let method = if source == sha {
                 "merge"
             } else {
                 "verified squash"
             };
             let mut plan = json!({"tag":tag,"head":sha,"method":method,"source":source,"pr":pr["number"],"created":false,
-                "summary":format!("Release {tag} · PR #{} on {main} ({method})\n\n{body}",pr["number"])});
+                "kind":kind.to_lowercase(),
+                "summary":format!("{kind} {tag} · PR #{} on {main} ({method})\n\n{body}",pr["number"])});
             ensure!(
                 !releases.iter().any(|entry| entry["tag_name"] == *tag),
                 "GitHub already has a release or draft for {tag}. Review the missing tag first."
@@ -637,6 +678,7 @@ impl Flow<'_> {
             return self.publish(tag, sha, plan, r);
         }
         if let Some((tag, pr, sha)) = pending {
+            let tag = &tag;
             let tagged = Rules::parse(&git(&["show", &format!("{sha}:versioner.yaml")])?)?;
             let parents = git(&["show", "-s", "--format=%P", &sha])?;
             let parents = parents.split_whitespace().collect::<Vec<_>>();
@@ -655,8 +697,11 @@ impl Flow<'_> {
             self.publication_plan(&mut plan, &tagged, &sha)?;
             return self.publish(tag, &sha, plan, &tagged);
         }
+        if let Some(message) = deferred {
+            anyhow::bail!(message);
+        }
         Ok(
-            json!({"created":false,"summary":format!("No untagged release PRs or missing GitHub Releases found on {main}.")}),
+            json!({"created":false,"summary":format!("No untagged release or hotfix PRs or missing GitHub Releases found on {main}.")}),
         )
     }
 
@@ -707,9 +752,8 @@ impl Flow<'_> {
             .captures(tag)
             .context("Tag format does not match the tagged policy")?["version"];
         let publish_notes = match plan["notes_source"].as_str() {
-            Some("github") => None,
-            Some("tag") => Some(notes.as_str()),
-            _ => Some(""),
+            Some("tag") => notes.as_str(),
+            _ => "",
         };
         plan["summary"] = json!(format!(
             "Tag {tag} is on origin. Run versioner release tag --interactive to resume publication."
@@ -757,11 +801,7 @@ impl Flow<'_> {
                 eprintln!("  {name} ({} bytes)", path.metadata()?.len());
             }
         }
-        eprintln!(
-            "{} · {tag} at {sha}\n{}",
-            self.repo,
-            publish_notes.unwrap_or("GitHub will generate the release notes.")
-        );
+        eprintln!("{} · {tag} at {sha}\n{}", self.repo, publish_notes);
         if !self.approve("Publish this GitHub Release and listed files? [y/N]")? {
             return Ok(plan);
         }
@@ -785,25 +825,13 @@ impl Flow<'_> {
             !commands || !self.apply || self.allow_build,
             "Review the tagged build and check commands with versioner release tag, then add --allow-build to --apply if trusted."
         );
-        let paths = git(&[
-            "ls-tree",
-            "--name-only",
-            sha,
-            ".github/release.yml",
-            ".github/release.yaml",
-        ])?;
-        let (source, description) = if !config.changelog {
-            ("disabled", "Release notes are disabled.")
-        } else if paths.is_empty() {
+        let (source, description) = if config.changelog {
             (
                 "tag",
-                "The GitHub Release will use the annotated tag notes.",
+                "The GitHub Release will use the git-cliff notes from the annotated tag.",
             )
         } else {
-            (
-                "github",
-                "GitHub will generate the release notes using the repository configuration.",
-            )
+            ("disabled", "Release notes are disabled.")
         };
         plan["notes_source"] = json!(source);
         plan["packaging"] = json!({"assets":config.assets,"package":config.package});
@@ -824,7 +852,9 @@ impl Flow<'_> {
 }
 /// Inspect production history without requiring GitHub access. This is a
 /// blocker only. Tagging still verifies the actual PR and both destinations.
-pub(crate) fn pending_merge(r: &Rules, main: &str) -> Result<Option<Value>> {
+/// Also reports whether an untagged hotfix is too large to tag as a patch and
+/// so waits for the next normal release.
+pub(crate) fn pending_merge(r: &Rules, main: &str) -> Result<(Option<Value>, bool)> {
     let mut refs = BTreeMap::new();
     for row in git(&[
         "for-each-ref",
@@ -853,6 +883,7 @@ pub(crate) fn pending_merge(r: &Rules, main: &str) -> Result<Option<Value>> {
         args.extend(["--not", base]);
     }
     let mut pending = None;
+    let mut deferred = false;
     for row in git(&args)?.lines() {
         let Some((ids, subject)) = row.split_once('\t') else {
             continue;
@@ -879,6 +910,23 @@ pub(crate) fn pending_merge(r: &Rules, main: &str) -> Result<Option<Value>> {
                     .map(|(b, _)| b)
             })
             .or_else(|| second.and_then(|id| refs.get(id).map(String::as_str)));
+        if branch.is_some_and(|n| n.starts_with("hotfix/") && r.check_branch(n).is_ok()) {
+            if !stable_tags(r, &["--contains", sha])?.is_empty() {
+                break;
+            }
+            // release tag cannot tag anything but a patch here, so blocking the
+            // next release would leave no way to ship the merge.
+            if preview_with_main(r, None, sha.to_owned(), sha).is_ok_and(|p| p["bump"] != "patch") {
+                deferred = true;
+                continue;
+            }
+            let message = format!(
+                "Hotfix merged into {} at {sha} is untagged. Run versioner release tag to review it before starting another release.",
+                r.policy.branch.main
+            );
+            pending = Some(json!({"tag":null,"head":sha,"message":message}));
+            continue;
+        }
         let tag = if let Some(tag) = subject
             .strip_prefix("Release ")
             .filter(|t| r.tag.is_match(t))
@@ -912,10 +960,12 @@ pub(crate) fn pending_merge(r: &Rules, main: &str) -> Result<Option<Value>> {
         );
         pending = Some(json!({"tag":tag,"head":sha,"message":message}));
     }
-    Ok(pending)
+    Ok((pending, deferred))
 }
 
-fn release_merges(r: &Rules, repo: &str) -> Result<BTreeMap<String, (String, Value)>> {
+/// Merged same-repository release and hotfix PRs on production, by merge
+/// commit. A release names its tag; a hotfix takes the predicted version.
+fn release_merges(r: &Rules, repo: &str) -> Result<BTreeMap<String, (Option<String>, Value)>> {
     let main = &r.policy.branch.main;
     let prs = pages("pulls?state=closed&per_page=100")?;
     let mut merges = BTreeMap::new();
@@ -928,15 +978,36 @@ fn release_merges(r: &Rules, repo: &str) -> Result<BTreeMap<String, (String, Val
             continue;
         }
         let name = text(&pr["head"], "ref")?;
-        if !name.starts_with("release/") || r.check_branch(name).is_err() {
+        if r.check_branch(name).is_err() {
             continue;
         }
-        let version = &r.branch.captures(name).context("invalid release ref")?["description"];
-        let tag = r.policy.release.tag_format.replace("{version}", version);
+        let tag = if name.starts_with("release/") {
+            let version = &r.branch.captures(name).context("invalid release ref")?["description"];
+            Some(r.policy.release.tag_format.replace("{version}", version))
+        } else if name.starts_with("hotfix/") {
+            None
+        } else {
+            continue;
+        };
         let sha = text(&pr, "merge_commit_sha")?.to_owned();
         merges.insert(sha, (tag, pr));
     }
     Ok(merges)
+}
+
+/// Stable version tags selected by a `git tag` filter such as --contains SHA.
+fn stable_tags(r: &Rules, filter: &[&str]) -> Result<Vec<String>> {
+    let mut args = vec!["tag", "--list"];
+    args.extend(filter);
+    Ok(git(&args)?
+        .lines()
+        .filter(|t| {
+            r.tag.captures(t).is_some_and(|c| {
+                semver::Version::parse(&c["version"]).is_ok_and(|v| v.pre.is_empty())
+            })
+        })
+        .map(String::from)
+        .collect())
 }
 
 fn verified_squash<'a>(pr: &'a Value, sha: &str, develop: &str) -> Result<&'a str> {
@@ -977,7 +1048,10 @@ pub(crate) fn verify_published_squash(r: &Rules, repo: &str, tag: &str, sha: &st
     let (expected, pr) = merges
         .get(sha)
         .context("No merged release PR matches this single-parent tag")?;
-    ensure!(expected == tag, "Release PR version does not match {tag}");
+    ensure!(
+        expected.as_deref().is_none_or(|e| e == tag),
+        "Release PR version does not match {tag}"
+    );
     git(&[
         "fetch",
         "--no-tags",

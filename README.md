@@ -23,6 +23,30 @@ With GitHub CLI installed, download and verify the release in a fresh directory.
 Ensure `~/.local/bin` is on your PATH. Check `versioner --version` and run
 `versioner gui --package` inside a configured repository.
 
+Release notes are rendered by [git-cliff](https://git-cliff.org). Install it
+with `cargo install git-cliff --locked` or your package manager. With
+`release.changelog: true`, Versioner refuses to preview or tag a release while
+git-cliff is missing. Set `changelog: false` to release without notes.
+
+## Release notes
+
+Versioner decides the next version and exactly which commits belong to a
+release: the commits whose type bumps the version, excluding merges.
+git-cliff only formats them, grouped into breaking changes, features and fixes
+with `Refs #N` footers linked. The same text is used for the release issue,
+the release PRs, `CHANGELOG.md`, the annotated tag and the GitHub Release.
+
+To change the layout, commit a `cliff.toml` with a `[changelog]` section.
+Versioner reads it from the released commit and keeps its templates, but
+always supplies the `[git]` commit selection and drops `[remote]` and `[bump]`
+so notes stay offline and match the version. Avoid dates in the template:
+Versioner compares regenerated notes with the release issue on retries.
+`.cliffignore` and `GIT_CLIFF_*` variables are not applied; if git-cliff ever
+selects different commits, the release stops.
+
+The text of each `BREAKING CHANGE:` footer appears below its commit. A custom
+template can read it as the list `commit.extra.breaking`.
+
 ## Everyday commands
 
 Run `versioner --help` for the common workflows and `versioner --help-all`
@@ -100,8 +124,10 @@ before committing the file. See [AGENTS.md](AGENTS.md) for an example agent work
 - The subject limit counts Unicode characters in the subject alone. Separate the
   body with a blank line. Choose `required`, `optional` or `forbidden`.
 - Assign each type a bump of `none`, `patch`, `minor` or `major`. Conventional
-  headers such as `feat(core)!: remove v1` and a final `BREAKING CHANGE: description`
-  or `BREAKING-CHANGE: description` footer request a major bump. The explicit
+  headers such as `feat(core)!: remove v1` and a `BREAKING CHANGE: description`
+  or `BREAKING-CHANGE: description` footer request a major bump. The footer must start
+  a line in the body. Trailers such as `Refs #12` may follow it, with or without a blank line.
+  Release notes show the description below the commit, so write what users need to change. The explicit
   breaking type still works. Changelogs omit commits with a bump of `none`.
 - Set `commit.lowercase_subject` to reject uppercase initials and
   `commit.no_trailing_period` to reject final periods. Both default to false.
@@ -210,24 +236,32 @@ assets run build or check commands, review them and explicitly add
    the new version in the root Cargo.toml and tracked Cargo.lock on the
    release branch. The policy must allow a non-bumping chore commit.
    Update workspaces manually.
+
+   With `changelog: true`, start also commits the git-cliff notes to the top
+   of `CHANGELOG.md` on the release branch as a non-bumping chore commit, so
+   the changelog is reviewed and tagged with the release. Rerunning skips a
+   section that is already present.
 2. Run `versioner release pr` from that branch after any stabilization.
    On a Gitflow release branch `finish` and `finish --apply` use this same flow.
    Versioner uses the saved description or a replacement supplied
-   with `-d`. It refreshes the counts and changelog, including non-bumping
-   commits. On confirmation it pushes the release branch and opens
+   with `-d`. It refreshes the git-cliff notes. On confirmation it pushes the release branch and opens
    `Release v0.2.0` against the configured production branch. It also opens
    a PR into develop if the release contains changes missing there.
    **Review and merge the PRs on GitHub with merge commits.** Keep the
    branch until both destinations contain the release.
 3. Run `versioner release tag` from any branch. Versioner checks merged
-   same-repository release PRs on the production branch, oldest first.
+   same-repository release and hotfix PRs on the production branch, oldest first.
    It verifies the source tip reached develop and checks the predicted
-   version at the merge itself. In `--interactive` mode, confirm the displayed tag and commit to
+   version at the merge itself. A release takes its version from the branch
+   name. A hotfix takes the version predicted at its merge and must be a
+   patch bump. Merges already shipped in a later tag are skipped, and an
+   untagged hotfix blocks `release start` like an untagged release. A hotfix
+   with a feature or breaking change is never tagged itself. Run `release start`
+   to ship it in the next release from develop. In `--interactive` mode, confirm the displayed tag and commit to
    create a local annotated tag. A separate prompt offers to push that tag.
    The same command then offers to publish the GitHub Release. It reads
    `release` in the tagged `versioner.yaml`. When `changelog` is enabled it
-   uses the annotated tag notes, or GitHub-generated notes if the tagged
-   repository contains `.github/release.yml` or `.github/release.yaml`.
+   uses the git-cliff notes stored in the annotated tag.
    With `changelog: false`, the release description is empty.
    Configured `package` and `assets` are built in a temporary checkout of
    the tagged commit, with separate approval for packaging and running
@@ -262,9 +296,11 @@ assets run build or check commands, review them and explicitly add
    through tagging. A unique hotfix branch at the main merge's second parent
    bypasses milestone completion for a patch release. Required checks still apply.
 5. On main run `versioner readiness --current --json` and `versioner preview --json`.
-   Obtain fresh approval for the final **main** commit and tag. Run
-   `versioner release --tag "$REVIEWED_TAG" --head "$MAIN_SHA"`. This creates
-   a local annotated tag and rechecks the configured requirements. The CLI
+   Obtain fresh approval for the final **main** commit and tag. Preview
+   `versioner release --tag "$REVIEWED_TAG" --head "$MAIN_SHA"`, which checks the
+   tag, commit and readiness without changing anything. Add `--apply` to create
+   the local annotated tag; this rechecks the configured requirements.
+   Prefer `versioner release tag` for merged release and hotfix PRs. The CLI
    cannot establish who approved a command. Tag pushes need separate approval.
 
 ### Standalone release files
@@ -386,7 +422,8 @@ No history rewrite is needed. A separate merge into develop can leave the tag
 itself off develop while preserving the correct baseline.
 
 Preview `versioner publish v1.2.0 --json` for a notes-only GitHub release.
-After approval to push the tag and publish, add `--apply --head FULL_SHA`.
+Add `--head FULL_SHA` to also check the reviewed commit; it still only previews.
+After approval to push the tag and publish, add `--apply` with `--head`.
 Projects with their own asset publication workflow should follow that workflow.
 
 Branch protection and required checks on the Git host are separate. A local

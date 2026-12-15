@@ -39,6 +39,8 @@ jobs:
           test "$(git rev-parse "refs/tags/$TAG^{commit}")" = "$SHA"
           git merge-base --is-ancestor "$SHA" origin/main
           git switch --detach "$SHA"
+      - name: Install git-cliff
+        run: cargo install git-cliff --version 2.14.2 --locked
       - name: Test
         run: |
           cargo fmt --check

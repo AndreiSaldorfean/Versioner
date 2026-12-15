@@ -57,21 +57,20 @@ case "$*" in
    printf '[{"url":"https://github.com/demo/project/pull/8","isCrossRepository":false,"headRefOid":"%s"}]\n' "$(git rev-parse HEAD)"
  else echo '[]'; fi ;;
  'api --paginate repos/{owner}/{repo}/pulls?'*)
+ if test -f .git/hotfix-pr; then cat .git/hotfix-pr; exit; fi
  printf '[{"merged_at":"today","number":16,"merge_commit_sha":"%s","head":{"ref":"release/15-0.2.0","sha":"%s","repo":{"full_name":"%s"}},"base":{"ref":"main","repo":{"full_name":"demo/project"}}}]\n' "$(git rev-parse main~1)" "$(git rev-parse release/15-0.2.0)" "${SOURCE:-demo/project}" ;;
  'api --paginate repos/{owner}/{repo}/releases?per_page=100')
- if test -f .git/guided-published; then echo '[{"tag_name":"v0.2.0"}]'; else echo '[]'; fi ;;
+ if test -f .git/releases; then cat .git/releases
+ elif test -f .git/guided-published; then echo '[{"tag_name":"v0.2.0"}]'; else echo '[]'; fi ;;
  'api repos/{owner}/{repo}/commits/v0.2.0')
  printf '{"sha":"%s"}\n' "$(git --git-dir=../remote rev-parse 'refs/tags/v0.2.0^{}')" ;;
  'release create v0.2.0 '*)
  test "$4" = "--verify-tag"
- if test -f .git/generate; then
-   test "$7" = "--generate-notes"
-   shift 7
- else
-   test "$7" = "--notes"
-   printf '%s\n' "$8" | grep -q 'feat(core): improve exports'
-   shift 8
- fi
+ test "$7" = "--notes"
+ printf '%s\n' "$8" | grep -q '### Features'
+ printf '%s\n' "$8" | grep -q 'Improve exports'
+ if printf '%s\n' "$8" | grep -q 'Explain exports'; then exit 1; fi
+ shift 8
  test "${1##*/}" = demo-0.2.0.zip
  test -s "$1"
  test "${2##*/}" = manual.txt
@@ -230,9 +229,12 @@ git merge --no-ff --no-commit release/6-0.1.0
 git commit --no-edit
 git push -q origin main
 sha=$(git rev-parse HEAD)
-"$v" release --head "$sha" --tag v0.1.0
+"$v" release --head "$sha" --tag v0.1.0 --apply
 CONTAINS=identical "$v" publish v0.1.0 --json | grep -q '"published":false'
 test ! -e .git/published
+# --head alone previews and checks the commit; only --apply acts.
+CONTAINS=identical "$v" publish v0.1.0 --head "$sha" --json | grep -q '"published":false'
+CONTAINS=identical reject "$v" publish v0.1.0 --head stale
 CONTAINS=identical reject "$v" publish v0.1.0 --head stale --apply
 CONTAINS=identical "$v" publish v0.1.0 --head "$sha" --apply
 test -f .git/published
@@ -245,22 +247,31 @@ git commit -qm 'docs(docs): explain exports' -m 'Document usage' --allow-empty
 git push -q origin develop
 "$v" release start --milestone 4 -d 'Better exports' --json >.git/start
 grep -Fq '[RELEASE] From v0.1.0 to v0.2.0' .git/start
-grep -Fq 'docs: 1' .git/start
-grep -Fq 'feat: 1' .git/start
+grep -Fq '### Features' .git/start
+grep -Fq 'Improve exports' .git/start
+grep -Fq 'CHANGELOG.md' .git/start
 test ! -f .git/ticket
 printf 'y\n' | script -qec "versioner release start --interactive --milestone 4 -d 'Better exports'" /dev/null
-grep -Fq '## Changelog' .git/ticket
+grep -Fq '### Features' .git/ticket
 test "$(git branch --show-current)" = release/15-0.2.0
-"$v" release pr --json | grep -Fq '"targets":["main"]'
+# The release branch records the same git-cliff notes in CHANGELOG.md.
+git log -1 --format=%s | grep -q 'update changelog for v0.2.0'
+head -1 CHANGELOG.md | grep -q '^# Changelog'
+grep -q '^## v0.2.0' CHANGELOG.md
+grep -q 'Improve exports' CHANGELOG.md
+"$v" release pr --json | grep -Fq '"targets":["main","develop"]'
 "$v" release pr --apply --json </dev/null | grep -q '"created":true'
 grep -Fq 'Release v0.2.0 --body Better exports' .git/pr
-grep -Fq 'docs: 1' .git/pr
+grep -Fq 'Improve exports' .git/pr
 git switch -q main
 git merge -q --no-ff release/15-0.2.0 -m 'Release v0.2.0'
 merge=$(git rev-parse HEAD)
 git commit -qm 'fix(core): later work' -m 'After release' --allow-empty
 git push -q origin main
 git switch -q develop
+# The CHANGELOG.md commit exists only on the release branch, so develop needs it too.
+git merge -q --no-ff release/15-0.2.0 -m 'Merge release v0.2.0 into develop'
+git push -q origin develop
 SOURCE=fork/project "$v" release tag --json | grep -q 'No untagged'
 "$v" release tag --json | grep -q "$merge"
 test -z "$(git tag -l v0.2.0)"
@@ -288,10 +299,6 @@ rm .git/guided-published
 git tag -d v0.2.0
 git switch -q main
 git switch -qc release/20-0.2.0 v0.1.0
-mkdir -p .github
-echo 'changelog: {}' > .github/release.yml
-git add .github/release.yml
-touch .git/generate
 echo 'more exports' >> file
 git commit -qam 'feat(core): improve exports' -m 'Export rows'
 tip=$(git rev-parse HEAD)
@@ -310,8 +317,8 @@ grep -q 'Develop must include' .git/missing-develop
 git --git-dir=../remote update-ref refs/heads/develop "$squash"
 "$v" release tag --json >.git/squash
 grep -q '"method":"verified squash"' .git/squash
-grep -q '"notes_source":"github"' .git/squash
-grep -q 'feat(core): improve exports' .git/squash
+grep -q '"notes_source":"tag"' .git/squash
+grep -q 'Improve exports' .git/squash
 grep -q "\"head\":\"$squash\"" .git/squash
 reject "$v" release tag --apply --json >.git/untrusted
 grep -q -- '--allow-build' .git/untrusted
@@ -320,3 +327,80 @@ test -z "$(git tag -l v0.2.0)"
 test -f .git/guided-published
 test "$(git rev-parse 'v0.2.0^{}')" = "$squash"
 CONTAINS=identical "$v" publish v0.2.0 --json | grep -q '"published":false'
+
+# A merged hotfix is released through the same guided tag step.
+git switch -q main
+git switch -qc hotfix/30-fix-rows
+git commit -qm 'fix(core): fix rows' -m 'Keep fractions' --allow-empty
+fix=$(git rev-parse HEAD)
+git switch -q main
+git merge -q --no-ff hotfix/30-fix-rows -m 'Merge pull request #30 from demo/hotfix/30-fix-rows'
+hmerge=$(git rev-parse HEAD)
+git push -q origin main
+git fetch -q origin
+git switch -q -C develop origin/develop
+git merge -q --no-ff hotfix/30-fix-rows -m 'Merge hotfix into develop'
+git push -q origin develop
+printf '[{"merged_at":"today","number":30,"merge_commit_sha":"%s","head":{"ref":"hotfix/30-fix-rows","sha":"%s","repo":{"full_name":"demo/project"}},"base":{"ref":"main","repo":{"full_name":"demo/project"}}}]\n' "$hmerge" "$fix" >.git/hotfix-pr
+reject "$v" release start --milestone 4 --json >.git/hotfix-start
+grep -q 'Hotfix merged into main' .git/hotfix-start
+"$v" release tag --json >.git/hotfix
+grep -q '"tag":"v0.2.1"' .git/hotfix
+grep -q '"kind":"hotfix"' .git/hotfix
+grep -q "\"head\":\"$hmerge\"" .git/hotfix
+grep -q 'Fix rows' .git/hotfix
+test -z "$(git tag -l v0.2.1)"
+printf 'y\nn\n' | script -qec 'versioner release tag --interactive' /dev/null
+test "$(git rev-parse 'v0.2.1^{}')" = "$hmerge"
+test -z "$(git ls-remote origin refs/tags/v0.2.1)"
+# Resuming finds the hotfix tag that has no GitHub Release yet.
+"$v" release tag --json | grep -q 'Existing tag v0.2.1'
+
+# Breaking bumps. An earlier fixture left an unrelated v1.0.0 tag.
+git tag -d v1.0.0
+git push -q origin :refs/tags/v1.0.0
+echo '[{"tag_name":"v0.2.0"},{"tag_name":"v0.2.1"}]' >.git/releases
+# Merge branch $2 into main and develop as PR $1 and expose it to the mock.
+land() {
+ git switch -q main
+ git merge -q --no-ff "$2" -m "Merge pull request #$1 from demo/$2"
+ merged=$(git rev-parse HEAD)
+ git push -q origin main
+ git switch -q develop
+ git merge -q --no-ff "$2" -m "Merge $2 into develop"
+ git push -q origin develop
+ entry=$(printf '{"merged_at":"today","number":%s,"merge_commit_sha":"%s","head":{"ref":"%s","sha":"%s","repo":{"full_name":"demo/project"}},"base":{"ref":"main","repo":{"full_name":"demo/project"}}}' "$1" "$merged" "$2" "$(git rev-parse "$2")")
+ sed -i "s|]\$|,$entry]|" .git/hotfix-pr
+}
+# A breaking release PR is tagged like any other release.
+git commit -qm 'feat(core)!: drop old rows' -m 'Remove the format' --allow-empty
+git push -q origin develop
+git switch -qc release/40-1.0.0
+land 40 release/40-1.0.0
+"$v" release tag --json >.git/breaking
+grep -q '"tag":"v1.0.0"' .git/breaking
+grep -q '"kind":"release"' .git/breaking
+grep -q 'Breaking changes' .git/breaking
+git tag -a v1.0.0 -m 'Release v1.0.0' "$merged"
+echo '[{"tag_name":"v0.2.0"},{"tag_name":"v0.2.1"},{"tag_name":"v1.0.0"}]' >.git/releases
+
+# Hotfixes stay patch-only. A breaking one must not be tagged, but it must
+# not block the normal release that ships it either.
+git switch -q main
+git switch -qc hotfix/41-change-rows
+git commit -qm 'fix(core)!: change rows' -m 'Break the format' --allow-empty
+land 41 hotfix/41-change-rows
+reject "$v" release tag --json >.git/breaking
+grep -q 'Hotfix PR #41 needs a major release (v2.0.0)' .git/breaking
+"$v" release start --milestone 4 --json >.git/breaking
+grep -q '"tag":"v2.0.0"' .git/breaking
+grep -q 'Change rows' .git/breaking
+git switch -qc release/42-2.0.0
+git commit -qm 'docs(docs): describe the new rows' -m 'Prepare the release' --allow-empty
+land 42 release/42-2.0.0
+"$v" release tag --json >.git/breaking
+grep -q '"tag":"v2.0.0"' .git/breaking
+grep -q '"pr":42' .git/breaking
+grep -q "\"head\":\"$merged\"" .git/breaking
+# The notes keep the breaking change although production already had it.
+grep -q 'Change rows' .git/breaking

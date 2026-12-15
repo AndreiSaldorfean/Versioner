@@ -171,7 +171,10 @@ impl Dashboard {
             );
             field(ui, "Initial version", &mut config.initial);
             field(ui, "Tag pattern", &mut config.tag_format);
-            ui.checkbox(&mut config.changelog, "Include changes in tag notes");
+            ui.checkbox(
+                &mut config.changelog,
+                "Render release notes and CHANGELOG.md with git-cliff",
+            );
         });
     }
 }

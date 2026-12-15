@@ -1,5 +1,6 @@
 mod assets;
 mod cargo_bump;
+mod changelog;
 mod diagnostics;
 mod display;
 mod gitflow;
@@ -44,8 +45,8 @@ enum Action {
     #[command(hide = true)]
     Publish {
         tag: String,
-        /// Approve the exact commit from the preview
-        #[arg(long, requires = "apply")]
+        /// Check the exact commit from the preview
+        #[arg(long)]
         head: Option<String>,
         /// Push the tag and create the GitHub release
         #[arg(long, requires = "head")]
@@ -212,7 +213,7 @@ enum Action {
         subcommand_negates_reqs = true,
         args_conflicts_with_subcommands = true,
         override_usage = "versioner release <COMMAND> [OPTIONS]",
-        after_help = "Preview each step by default. Add --apply to execute or --interactive for prompts.\nRun start, then pr. Merge on GitHub, then run tag to push and publish.\nAdvanced commands: versioner prepare, candidate, publish. See versioner --help-all.\nFor manual local tagging use versioner release --tag TAG --head SHA."
+        after_help = "Preview each step by default. Add --apply to execute or --interactive for prompts.\nRun start, then pr. Merge on GitHub, then run tag to push and publish.\nAdvanced commands: versioner prepare, candidate, publish. See versioner --help-all.\nFor manual local tagging preview versioner release --tag TAG --head SHA, then add --apply."
     )]
     #[command(display_order = 6)]
     Release {
@@ -222,6 +223,9 @@ enum Action {
         tag: Option<String>,
         #[arg(long, required = true, hide = true)]
         head: Option<String>,
+        /// Create the local tag. Without it, only preview the manual tag
+        #[arg(long, hide = true)]
+        apply: bool,
     },
 }
 
@@ -251,7 +255,14 @@ fn clean_tree(allow_setup: bool) -> Result<()> {
     Ok(())
 }
 fn current() -> Result<String> {
-    git(&["symbolic-ref", "--short", "HEAD"])
+    git(&["symbolic-ref", "--quiet", "--short", "HEAD"]).or_else(|_| {
+        // A quiet failure means detached. Report anything else, such as running
+        // outside a repository, as Git describes it.
+        let head = git(&["rev-parse", "--short", "HEAD"])?;
+        anyhow::bail!(
+            "No branch is checked out (detached HEAD at {head}). Run git switch BRANCH first. To check this commit as is, use versioner preview."
+        )
+    })
 }
 fn check_branch(r: &Rules, name: &str) -> Result<Value> {
     r.check_branch(name)?;
@@ -264,8 +275,23 @@ fn preview(r: &Rules, publish: Option<(String, String)>) -> Result<Value> {
     preview_at(r, publish, git(&["rev-parse", "HEAD"])?)
 }
 fn preview_at(r: &Rules, publish: Option<(String, String)>, head: String) -> Result<Value> {
-    let main_ref = format!("refs/heads/{}", r.policy.branch.main);
-    preview_with_main(r, publish, head, &main_ref)
+    preview_with_main(r, publish, head, &production_ref(r)?)
+}
+/// The production branch to read release tags from. Fresh clones and CI may
+/// only have origin's copy, and a local copy may be behind it.
+fn production_ref(r: &Rules) -> Result<String> {
+    let main = &r.policy.branch.main;
+    let local = format!("refs/heads/{main}");
+    let remote = format!("refs/remotes/origin/{main}");
+    let exists = |name: &str| git(&["rev-parse", "--verify", "--quiet", name]).is_ok();
+    Ok(match (exists(&local), exists(&remote)) {
+        (true, true) if git(&["merge-base", "--is-ancestor", &local, &remote]).is_ok() => remote,
+        (false, true) => remote,
+        (false, false) if r.gitflow() => anyhow::bail!(
+            "Branch {main} not found locally or on origin. Release tags are read from it. Run git fetch --tags origin +{local}:{remote}"
+        ),
+        _ => local,
+    })
 }
 fn preview_with_main(
     r: &Rules,
@@ -308,7 +334,7 @@ fn preview_with_main(
     history.extend(release.start_after.as_deref());
     let mut bump = Bump::None;
     let mut commits = vec![];
-    let mut notes = String::new();
+    let mut selected = vec![];
     let recovered = gitflow::recovered_squash(r, &head)?;
     for id in git(&history)?.lines() {
         if recovered.as_deref() == Some(id) {
@@ -329,9 +355,8 @@ fn preview_with_main(
         commits.push(
             json!({"id":id,"title":title,"type":r.header_type(title),"bump":impact,"issues":refs}),
         );
-        if release.changelog && impact != Bump::None {
-            let links = refs.iter().map(|n| format!(" #{n}")).collect::<String>();
-            notes.push_str(&format!("- {title}{links} ({})\n", &id[..8]))
+        if impact != Bump::None {
+            selected.push((id.to_owned(), impact));
         }
     }
     let mut next = version.clone();
@@ -359,6 +384,15 @@ fn preview_with_main(
             "tag {t} already exists"
         );
     }
+    let notes = match &tag {
+        Some(t) if release.changelog => changelog::render(
+            t,
+            &head,
+            base.as_deref().or(release.start_after.as_deref()),
+            &selected,
+        )?,
+        _ => String::new(),
+    };
     let created = publish.is_some();
     if let Some((expected, id)) = publish {
         ensure!(
@@ -455,7 +489,7 @@ fn run(action: Action, json_output: bool) -> Result<Value> {
     let r = Rules::parse(&yaml)?;
     match action {
         Action::Commands | Action::Assets(_) => unreachable!(),
-        Action::Publish { tag, head, .. } => github::publish(&r, &tag, head),
+        Action::Publish { tag, head, apply } => github::publish(&r, &tag, head, apply),
         Action::Doctor => diagnostics::doctor(&r),
         Action::SyncBranches { apply } => diagnostics::sync(&r, apply),
         Action::Start(args) => args.run(&r),
@@ -473,7 +507,13 @@ fn run(action: Action, json_output: bool) -> Result<Value> {
                 return Ok(json!({"valid":true,"merge":true}));
             }
             check_branch(&r, &branch)?;
-            let msg = io::read_to_string(io::stdin())?;
+            // Read the file itself. A custom hook may leave stdin open.
+            let stripped = Command::new("git")
+                .args(["stripspace", "--strip-comments"])
+                .stdin(fs::File::open(&file).context("cannot read commit message file")?)
+                .output()?;
+            ensure!(stripped.status.success(), "git stripspace failed");
+            let msg = String::from_utf8(stripped.stdout)?;
             let updated = github::message(&r, &branch, &msg)?;
             if updated != msg.trim_end() {
                 fs::write(file, format!("{updated}\n"))?;
@@ -654,10 +694,33 @@ fn run(action: Action, json_output: bool) -> Result<Value> {
         Action::Release {
             step: Some(step), ..
         } => step.run(&r, json_output),
-        Action::Release { tag, head, .. } => preview(
-            &r,
-            Some((tag.context("missing tag")?, head.context("missing head")?)),
-        ),
+        Action::Release {
+            tag, head, apply, ..
+        } => {
+            let (tag, head) = (tag.context("missing tag")?, head.context("missing head")?);
+            if apply {
+                return preview(&r, Some((tag, head)));
+            }
+            ensure!(
+                current()? == r.policy.branch.main,
+                "release from {} only",
+                r.policy.branch.main
+            );
+            let plan = preview(&r, None)?;
+            ensure!(
+                plan["tag"] == tag.as_str() && plan["head"] == head.as_str(),
+                "Preview predicts {} at {}. Review it before tagging.",
+                plan["tag"],
+                plan["head"]
+            );
+            let hotfix = r.gitflow() && readiness::is_hotfix(&r, &head)?;
+            let mut plan = readiness::assess(&r, plan, hotfix)?;
+            plan["next_step"] = json!(format!(
+                "Preview only. Run versioner release --tag {tag} --head {head} --apply on {} to create the local tag.",
+                r.policy.branch.main
+            ));
+            Ok(plan)
+        }
     }
 }
 fn output(value: impl std::fmt::Display) {
@@ -679,6 +742,11 @@ fn main() {
             | Action::SyncBranches { apply: false }
             | Action::Sync(github::Sync { apply: false, .. })
             | Action::Publish { apply: false, .. }
+            | Action::Release {
+                step: None,
+                apply: false,
+                ..
+            }
             | Action::CloseMilestone { apply: false, .. }
             | Action::Ticket(workflow::Ticket { create: false, .. })
             | Action::Finish {

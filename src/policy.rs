@@ -165,6 +165,45 @@ pub fn stable(s: &str) -> Result<Version> {
     Ok(v)
 }
 
+/// The text of each `BREAKING CHANGE:` footer. Any entry means a major bump,
+/// so the bump and the release notes always agree. Trailers often follow in
+/// their own paragraph, so a marker counts at the start of any body line. Its
+/// text may begin on the next line and ends at a blank line or another trailer.
+pub fn breaking_notes(msg: &str) -> Vec<String> {
+    let marker = |line: &str| {
+        ["BREAKING CHANGE:", "BREAKING-CHANGE:"]
+            .iter()
+            .find_map(|key| line.strip_prefix(key))
+            .filter(|rest| rest.is_empty() || rest.starts_with(char::is_whitespace))
+            .map(|rest| rest.trim().to_owned())
+    };
+    let trailer = |line: &str| {
+        line.find(": ")
+            .or_else(|| line.find(" #"))
+            .is_some_and(|end| {
+                end > 0
+                    && line[..end]
+                        .chars()
+                        .all(|c| c.is_ascii_alphanumeric() || c == '-')
+            })
+    };
+    let body = msg.lines().skip(1).collect::<Vec<_>>();
+    let mut notes = vec![];
+    for (i, line) in body.iter().enumerate() {
+        let Some(first) = marker(line) else { continue };
+        let following = || body[i + 1..].iter().take_while(|l| !l.trim().is_empty());
+        if first.is_empty() && following().next().is_none() {
+            continue;
+        }
+        let rest = following()
+            .take_while(|l| marker(l).is_none() && !trailer(l))
+            .map(|l| l.trim_end().to_owned());
+        let text = std::iter::once(first).chain(rest).collect::<Vec<_>>();
+        notes.push(text.join("\n").trim().to_owned());
+    }
+    notes
+}
+
 impl Rules {
     pub fn tickets(&self) -> bool {
         self.policy.workflow.as_ref().is_some_and(|w| w.tickets)
@@ -320,7 +359,7 @@ impl Rules {
                 .collect();
             let suggest = |word: &str| {
                 closest(word, c.types.keys())
-                    .map(|t| format!(". Did you mean {t:?}?"))
+                    .map(|t| format!(", did you mean {t:?}?"))
                     .unwrap_or_default()
             };
             if let Some((prefix, subject)) = header.split_once(':')
@@ -345,7 +384,13 @@ impl Rules {
                         return "missing or malformed scope".into();
                     };
                     if !c.scopes.iter().any(|s| s == scope) {
-                        return format!("scope {scope:?} is not in [{}]", c.scopes.join(", "));
+                        return match closest(scope, c.scopes.iter()) {
+                            Some(s) => format!("Unknown scope {scope:?}, did you mean {s:?}?"),
+                            None => format!(
+                                "Unknown scope {scope:?}, use one of {}",
+                                c.scopes.join(", ")
+                            ),
+                        };
                     }
                 }
                 if subject.trim().is_empty() {
@@ -361,6 +406,21 @@ impl Rules {
             let mut err = format!("expected {}, got {header:?}", c.format);
             if !word.is_empty() && !c.types.contains_key(&word) {
                 err.push_str(&suggest(&word));
+            }
+            if let Some(rest) = header[word.len()..].strip_prefix('(')
+                && let Some((scope, _)) = rest.split_once(')')
+                && !c.scopes.is_empty()
+                && !c.scopes.iter().any(|s| s == scope)
+            {
+                match closest(scope, c.scopes.iter()) {
+                    Some(s) => {
+                        err.push_str(&format!(". Unknown scope {scope:?}, did you mean {s:?}?"))
+                    }
+                    None => err.push_str(&format!(
+                        ". Unknown scope {scope:?}, use one of {}",
+                        c.scopes.join(", ")
+                    )),
+                }
             }
             err
         })?;
@@ -387,15 +447,7 @@ impl Rules {
         let body = lines.any(|l| !l.trim().is_empty());
         ensure!(body || c.body != Body::Required, "commit body required");
         ensure!(!body || c.body != Body::Forbidden, "commit body forbidden");
-        let normalized = msg.trim_end().replace("\r\n", "\n");
-        let breaking_footer = normalized.rsplit_once("\n\n").is_some_and(|(_, footer)| {
-            footer.lines().any(|line| {
-                ["BREAKING CHANGE: ", "BREAKING-CHANGE: "]
-                    .iter()
-                    .any(|key| line.strip_prefix(key).is_some_and(|v| !v.trim().is_empty()))
-            })
-        });
-        if caps.name("breaking").is_some() || breaking_footer {
+        if caps.name("breaking").is_some() || !breaking_notes(msg).is_empty() {
             Ok(Bump::Major)
         } else {
             Ok(c.types[&caps["type"]])
@@ -505,6 +557,24 @@ mod tests {
     use super::*;
 
     #[test]
+    fn breaking_notes_stop_at_the_next_trailer() {
+        let notes = |body: &str| breaking_notes(&format!("feat(core): change\n\n{body}"));
+        assert_eq!(
+            notes("Why\n\nBREAKING CHANGE: use long\nfor areas\n\nRefs #3"),
+            ["use long\nfor areas"]
+        );
+        assert_eq!(notes("BREAKING-CHANGE: use long\r\nRefs #3"), ["use long"]);
+        assert_eq!(
+            notes("BREAKING CHANGE:\n- one\n- two\nBREAKING CHANGE: three"),
+            ["- one\n- two", "three"]
+        );
+        // Without text it still counts as breaking.
+        assert_eq!(notes("BREAKING CHANGE:\nRefs #3"), [""]);
+        assert!(notes("No BREAKING CHANGE: here").is_empty());
+        assert!(notes("BREAKING CHANGE:").is_empty());
+    }
+
+    #[test]
     fn closest_suggests_configured_type() {
         let names: Vec<String> = ["feat", "fix", "docs", "chore", "refactor"]
             .map(String::from)
@@ -526,6 +596,21 @@ mod tests {
         let err = rules.check("feat: twelve chars").err().unwrap().to_string();
         assert_eq!(err, "subject has 12 characters, 2 over the limit of 10");
         assert!(rules.check("feat: ten chars").is_ok());
+    }
+
+    #[test]
+    fn unknown_scope_gets_a_hint() {
+        let rules = Rules::parse(
+            "schema: 1\nbranch: {main: main, format: \"{type}/{description}\", direct_commits: false}\ncommit: {format: \"{type}({scope}): {subject}\", max_subject_length: 72, body: optional, scopes: [core, cli, docs], types: {feat: minor}}\nrelease: {initial: 0.1.0, tag_format: \"v{version}\", changelog: true, start_after: null}\nworkflow: null\n",
+        )
+        .unwrap();
+        let err = |m: &str| rules.check(m).err().unwrap().to_string();
+        assert!(err("feat(clii): add").ends_with(r#"Unknown scope "clii", did you mean "cli"?"#));
+        assert!(
+            err("feat(ui): add").ends_with(r#"Unknown scope "ui", use one of core, cli, docs"#)
+        );
+        assert!(err("feature(core): add").ends_with(r#"did you mean "feat"?"#));
+        assert!(rules.check("feat(cli): add").is_ok());
     }
 
     #[test]
