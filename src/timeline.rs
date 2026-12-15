@@ -9,7 +9,7 @@ const COLORS: [C; 3] = [
 ];
 const BG: C = C::from_rgb(15, 23, 35);
 
-pub fn show(ui: &mut Ui, focus: &mut usize, format: &str) {
+pub fn show(ui: &mut Ui, focus: &mut usize, format: &str, main: &str) {
     ui.horizontal_wrapped(|ui| {
         for (i, text) in ["Feature", "Release", "Hotfix"].iter().enumerate() {
             let label = egui::RichText::new(*text).color(COLORS[i]).strong();
@@ -44,7 +44,7 @@ pub fn show(ui: &mut Ui, focus: &mut usize, format: &str) {
         Stroke::new(1.3, C::LIGHT_GRAY),
     );
     for (row, (label, color, kind)) in [
-        ("main", MAIN, None),
+        (main, MAIN, None),
         ("hotfix", COLORS[2], Some(2)),
         ("release", COLORS[1], Some(1)),
         ("develop", DEV, None),
