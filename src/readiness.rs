@@ -66,7 +66,7 @@ pub fn assess(r: &Rules, mut report: Value, hotfix: bool) -> Result<Value> {
         stops.push("No version bump pending".into());
     }
     if hotfix && report["bump"] != "patch" {
-        stops.push("Hotfixes require a patch-only release".into());
+        stops.push("Hotfixes require a patch-only release. Ship larger changes with a release from develop".into());
     }
     if config.strategy == Strategy::Milestone && !hotfix {
         report["milestone"] = milestone(
@@ -196,7 +196,7 @@ pub fn inspect(r: &Rules, here: bool) -> Result<Value> {
             }
         }
         if let Ok(tip) = git(&["rev-parse", "--verify", &production])
-            && let Some(pending) = release::pending_merge(r, &tip)?
+            && let (Some(pending), _) = release::pending_merge(r, &tip)?
         {
             blockers.push(pending["message"].as_str().unwrap().to_owned());
             return Ok(

@@ -250,7 +250,9 @@ assets run build or check commands, review them and explicitly add
    version at the merge itself. A release takes its version from the branch
    name. A hotfix takes the version predicted at its merge and must be a
    patch bump. Merges already shipped in a later tag are skipped, and an
-   untagged hotfix blocks `release start` like an untagged release. In `--interactive` mode, confirm the displayed tag and commit to
+   untagged hotfix blocks `release start` like an untagged release. A hotfix
+   with a feature or breaking change is never tagged itself. Run `release start`
+   to ship it in the next release from develop. In `--interactive` mode, confirm the displayed tag and commit to
    create a local annotated tag. A separate prompt offers to push that tag.
    The same command then offers to publish the GitHub Release. It reads
    `release` in the tagged `versioner.yaml`. When `changelog` is enabled it
