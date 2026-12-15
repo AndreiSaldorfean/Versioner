@@ -57,6 +57,7 @@ case "$*" in
    printf '[{"url":"https://github.com/demo/project/pull/8","isCrossRepository":false,"headRefOid":"%s"}]\n' "$(git rev-parse HEAD)"
  else echo '[]'; fi ;;
  'api --paginate repos/{owner}/{repo}/pulls?'*)
+ if test -f .git/hotfix-pr; then cat .git/hotfix-pr; exit; fi
  printf '[{"merged_at":"today","number":16,"merge_commit_sha":"%s","head":{"ref":"release/15-0.2.0","sha":"%s","repo":{"full_name":"%s"}},"base":{"ref":"main","repo":{"full_name":"demo/project"}}}]\n' "$(git rev-parse main~1)" "$(git rev-parse release/15-0.2.0)" "${SOURCE:-demo/project}" ;;
  'api --paginate repos/{owner}/{repo}/releases?per_page=100')
  if test -f .git/guided-published; then echo '[{"tag_name":"v0.2.0"}]'; else echo '[]'; fi ;;
@@ -326,3 +327,30 @@ test -f .git/guided-published
 test "$(git rev-parse 'v0.2.0^{}')" = "$squash"
 CONTAINS=identical "$v" publish v0.2.0 --json | grep -q '"published":false'
 
+# A merged hotfix is released through the same guided tag step.
+git switch -q main
+git switch -qc hotfix/30-fix-rows
+git commit -qm 'fix(core): fix rows' -m 'Keep fractions' --allow-empty
+fix=$(git rev-parse HEAD)
+git switch -q main
+git merge -q --no-ff hotfix/30-fix-rows -m 'Merge pull request #30 from demo/hotfix/30-fix-rows'
+hmerge=$(git rev-parse HEAD)
+git push -q origin main
+git fetch -q origin
+git switch -q -C develop origin/develop
+git merge -q --no-ff hotfix/30-fix-rows -m 'Merge hotfix into develop'
+git push -q origin develop
+printf '[{"merged_at":"today","number":30,"merge_commit_sha":"%s","head":{"ref":"hotfix/30-fix-rows","sha":"%s","repo":{"full_name":"demo/project"}},"base":{"ref":"main","repo":{"full_name":"demo/project"}}}]\n' "$hmerge" "$fix" >.git/hotfix-pr
+reject "$v" release start --milestone 4 --json >.git/hotfix-start
+grep -q 'Hotfix merged into main' .git/hotfix-start
+"$v" release tag --json >.git/hotfix
+grep -q '"tag":"v0.2.1"' .git/hotfix
+grep -q '"kind":"hotfix"' .git/hotfix
+grep -q "\"head\":\"$hmerge\"" .git/hotfix
+grep -q 'Fix rows' .git/hotfix
+test -z "$(git tag -l v0.2.1)"
+printf 'y\nn\n' | script -qec 'versioner release tag --interactive' /dev/null
+test "$(git rev-parse 'v0.2.1^{}')" = "$hmerge"
+test -z "$(git ls-remote origin refs/tags/v0.2.1)"
+# Resuming finds the hotfix tag that has no GitHub Release yet.
+"$v" release tag --json | grep -q 'Existing tag v0.2.1'
