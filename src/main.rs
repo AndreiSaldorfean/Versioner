@@ -293,6 +293,25 @@ fn production_ref(r: &Rules) -> Result<String> {
         _ => local,
     })
 }
+/// The version that follows `version` when its largest change is `bump`.
+pub(crate) fn next_version(version: &semver::Version, bump: Bump) -> Result<semver::Version> {
+    let mut next = version.clone();
+    let inc = |n: u64| n.checked_add(1).context("version overflow");
+    match bump {
+        Bump::Major => {
+            next.major = inc(next.major)?;
+            next.minor = 0;
+            next.patch = 0
+        }
+        Bump::Minor => {
+            next.minor = inc(next.minor)?;
+            next.patch = 0
+        }
+        Bump::Patch => next.patch = inc(next.patch)?,
+        Bump::None => {}
+    }
+    Ok(next)
+}
 fn preview_with_main(
     r: &Rules,
     publish: Option<(String, String)>,
@@ -352,28 +371,16 @@ fn preview_with_main(
             .lines()
             .filter_map(|line| line.trim().strip_prefix("Refs #")?.parse::<u64>().ok())
             .collect();
+        let mut breaking = policy::breaking_notes(&msg);
+        breaking.retain(|note| !note.is_empty());
         commits.push(
-            json!({"id":id,"title":title,"type":r.header_type(title),"bump":impact,"issues":refs}),
+            json!({"id":id,"title":title,"type":r.header_type(title),"bump":impact,"issues":refs,"breaking":breaking}),
         );
         if impact != Bump::None {
             selected.push((id.to_owned(), impact));
         }
     }
-    let mut next = version.clone();
-    let inc = |n: u64| n.checked_add(1).context("version overflow");
-    match bump {
-        Bump::Major => {
-            next.major = inc(next.major)?;
-            next.minor = 0;
-            next.patch = 0
-        }
-        Bump::Minor => {
-            next.minor = inc(next.minor)?;
-            next.patch = 0
-        }
-        Bump::Patch => next.patch = inc(next.patch)?,
-        Bump::None => {}
-    }
+    let next = next_version(&version, bump)?;
     let tag =
         (bump != Bump::None).then(|| release.tag_format.replace("{version}", &next.to_string()));
     if let Some(t) = &tag {
