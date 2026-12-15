@@ -255,7 +255,14 @@ fn clean_tree(allow_setup: bool) -> Result<()> {
     Ok(())
 }
 fn current() -> Result<String> {
-    git(&["symbolic-ref", "--short", "HEAD"])
+    git(&["symbolic-ref", "--quiet", "--short", "HEAD"]).or_else(|_| {
+        // A quiet failure means detached. Report anything else, such as running
+        // outside a repository, as Git describes it.
+        let head = git(&["rev-parse", "--short", "HEAD"])?;
+        anyhow::bail!(
+            "No branch is checked out (detached HEAD at {head}). Run git switch BRANCH first. To check this commit as is, use versioner preview."
+        )
+    })
 }
 fn check_branch(r: &Rules, name: &str) -> Result<Value> {
     r.check_branch(name)?;
