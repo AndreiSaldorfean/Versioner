@@ -3,15 +3,14 @@ mod integration;
 mod packaging;
 mod releases;
 mod runner;
+pub mod theme;
 mod work;
 use super::*;
-use eframe::egui::{self, Button, Color32 as C, Frame, Panel, RichText as R, ScrollArea, Ui};
+use eframe::egui::{self, Button, Frame, Panel, RichText as R, ScrollArea, Ui};
 use policy::{Body, Method, Policy, Workflow};
 use std::sync::mpsc::{Receiver, channel};
+use theme::{card, colors, field, gap, help, label, primary, secondary};
 
-const MINT: C = C::from_rgb(99, 225, 192);
-const DARK: C = C::from_rgb(15, 21, 31);
-const CARD: C = C::from_rgb(30, 40, 55);
 const PAGES: [&str; 9] = [
     "Work",
     "Releases",
@@ -96,25 +95,18 @@ pub fn open(
             .with_min_inner_size([1000., 640.]),
         ..Default::default()
     };
-    eframe::run_native("Versioner", options, Box::new(move |_| Ok(Box::new(app))))
-        .map_err(|e| anyhow::anyhow!("{e}"))?;
+    eframe::run_native(
+        "Versioner",
+        options,
+        Box::new(move |cc| {
+            theme::install(&cc.egui_ctx);
+            let system = theme::system();
+            cc.egui_ctx.options_mut(|o| o.fallback_theme = system);
+            Ok(Box::new(app))
+        }),
+    )
+    .map_err(|e| anyhow::anyhow!("{e}"))?;
     Ok(json!({"closed":true}))
-}
-fn panel() -> Frame {
-    Frame::new().fill(CARD).inner_margin(16).corner_radius(10)
-}
-fn field(ui: &mut Ui, label: &str, value: &mut String) {
-    ui.label(R::new(label).strong());
-    ui.add(
-        egui::TextEdit::singleline(value)
-            .desired_width(f32::INFINITY)
-            .margin(8),
-    );
-}
-fn primary(label: &str) -> Button<'_> {
-    Button::new(R::new(label).color(DARK).strong())
-        .fill(MINT)
-        .min_size(egui::vec2(125., 34.))
 }
 fn validate(yaml: &str) -> Result<Rules> {
     let rules = Rules::parse(yaml)?;
@@ -152,7 +144,7 @@ impl Editor {
     fn ready(&self, ui: &mut Ui) -> bool {
         if self.unsaved {
             ui.colored_label(
-                C::LIGHT_YELLOW,
+                colors(ui).release,
                 "You have unsaved policy changes. Save or discard them to run commands.",
             );
         }
@@ -227,7 +219,7 @@ impl Editor {
             let name = format!("{kind}/{}{desc}", if w.tickets { "42-" } else { "" });
             let route = gitflow::path(&p.branch.main, &name).unwrap();
             ui.horizontal_wrapped(|ui| {
-                ui.label(R::new(&name).monospace().color(MINT));
+                ui.label(R::new(&name).monospace());
                 if ui
                     .small_button("Copy command")
                     .on_hover_text("Copy the example branch creation command")
@@ -254,15 +246,16 @@ impl Editor {
                     p.branch.main
                 ));
             }
-            ui.small(
+            help(
+                ui,
                 "Local checks require the commit-msg hook. Protect both long-lived branches on GitHub.",
             );
             return;
         }
-        ui.add_space(6.);
-        panel().show(ui, |ui| {
+        gap(ui);
+        card(ui).show(ui, |ui| {
             ui.set_width(ui.available_width());
-            ui.label(R::new("PULL REQUEST PATH").small().color(MINT));
+            ui.label(R::new("PULL REQUEST PATH").small());
             let kind = if p.commit.types.contains_key("feat") {
                 "feat"
             } else {
@@ -297,14 +290,14 @@ impl Editor {
                     ui.painter().arrow(
                         rect.center_top(),
                         egui::vec2(0., 24.),
-                        egui::Stroke::new(1.6, MINT),
+                        egui::Stroke::new(1.6, colors(ui).ink),
                     );
                     ui.painter().text(
                         rect.center() + egui::vec2(15., 0.),
                         egui::Align2::LEFT_CENTER,
                         method,
                         egui::FontId::proportional(14.),
-                        MINT,
+                        colors(ui).ink,
                     );
                 }
                 if ui
@@ -317,7 +310,7 @@ impl Editor {
                     self.focus = id
                 }
             }
-            ui.small("Select a branch to edit its rules.");
+            help(ui, "Select a branch to edit its rules.");
         });
         let mut dev = w.integration.is_some();
         if ui
@@ -356,7 +349,10 @@ impl Editor {
                 ui.selectable_value(&mut w.merge, m, name);
             }
         });
-        ui.small("Local commit enforcement requires the commit-msg hook. Configure protected branches on GitHub separately.");
+        help(
+            ui,
+            "Local commit enforcement requires the commit-msg hook. Configure protected branches on GitHub separately.",
+        );
     }
     fn commits(&mut self, ui: &mut Ui, p: &mut Policy) {
         let c = &mut p.commit;
@@ -373,7 +369,7 @@ impl Editor {
             )
             .replace("{scope}", c.scopes.first().map_or("scope", String::as_str))
             .replace("{subject}", "Show release history");
-        ui.label(R::new(example).monospace().color(MINT));
+        ui.label(R::new(example).monospace());
         field(ui, "Scopes, separated by commas", &mut self.scopes);
         c.scopes = self
             .scopes
@@ -455,11 +451,11 @@ impl Editor {
         if let Ok(d) = &draft {
             ui.monospace(d["body"].as_str().unwrap());
         } else {
-            ui.small("Use at least two words for each field.");
+            help(ui, "Use at least two words for each field.");
         }
         ui.add_enabled_ui(self.pending.is_none(), |ui| {
             if ui
-                .add_enabled(draft.is_ok(), primary("Create issue…"))
+                .add_enabled(draft.is_ok(), primary(ui, "Create issue…"))
                 .clicked()
             {
                 self.confirm = true;
@@ -488,7 +484,7 @@ impl Editor {
                     }
                 });
             }
-            if ui.button("Load open issues").clicked() {
+            if ui.add(secondary("Load open issues")).clicked() {
                 self.run(ui.ctx().clone(), || {
                     let list = workflow::gh(&[
                         "issue",
@@ -533,15 +529,6 @@ impl App {
 }
 impl eframe::App for App {
     fn ui(&mut self, ui: &mut Ui, _: &mut eframe::Frame) {
-        let mut visuals = egui::Visuals::dark();
-        visuals.panel_fill = DARK;
-        visuals.selection.bg_fill = C::from_rgb(25, 92, 91);
-        visuals.widgets.inactive.bg_fill = CARD;
-        visuals.widgets.inactive.weak_bg_fill = CARD;
-        visuals.override_text_color = Some(C::from_rgb(226, 234, 244));
-        ui.visuals_mut().clone_from(&visuals);
-        ui.spacing_mut().item_spacing = egui::vec2(8., 10.);
-        ui.spacing_mut().button_padding = egui::vec2(10., 7.);
         self.editor.runner.poll();
         if std::mem::take(&mut self.editor.runner.changed) {
             self.reload();
@@ -558,10 +545,10 @@ impl eframe::App for App {
         Panel::left("nav")
             .exact_size(196.)
             .resizable(false)
-            .frame(Frame::new().fill(DARK).inner_margin(16))
+            .frame(Frame::new().fill(colors(ui).surface).inner_margin(16))
             .show(ui, |ui| {
                 ui.add_space(8.);
-                ui.label(R::new("Versioner").size(25.).strong().color(MINT));
+                ui.label(R::new("Versioner").font(theme::extrabold(20.)));
                 ui.small(
                     self.path
                         .parent()
@@ -573,7 +560,7 @@ impl eframe::App for App {
                 ui.add_space(14.);
                 for (i, page) in PAGES.iter().enumerate() {
                     if i == 0 || i == SETTINGS {
-                        ui.add_space(6.);
+                        gap(ui);
                         ui.small(if i == 0 { "WORKFLOW" } else { "SETTINGS" });
                     }
                     if ui
@@ -596,7 +583,7 @@ impl eframe::App for App {
                 ui.add_space(10.);
                 ui.separator();
                 if e.page >= SETTINGS || e.unsaved {
-                    if ui.add(primary("Save policy…")).clicked() {
+                    if ui.add(primary(ui, "Save policy…")).clicked() {
                         e.save = true;
                     }
                     if e.unsaved
@@ -632,7 +619,7 @@ impl eframe::App for App {
             Panel::right("yaml")
                 .default_size(335.)
                 .min_size(250.)
-                .frame(Frame::new().fill(C::from_rgb(18, 26, 38)).inner_margin(18))
+                .frame(Frame::new().fill(colors(ui).surface).inner_margin(18))
                 .show(ui, |ui| {
                     let yaml = serde_yaml::to_string(&self.policy).unwrap();
                     ui.horizontal(|ui| {
@@ -644,7 +631,7 @@ impl eframe::App for App {
                     match Rules::parse(&yaml) {
                         Ok(_) => {
                             ui.colored_label(
-                                MINT,
+                                colors(ui).ink,
                                 if self.saved_policy == yaml {
                                     "Policy valid"
                                 } else {
@@ -653,17 +640,17 @@ impl eframe::App for App {
                             );
                         }
                         Err(err) => {
-                            ui.colored_label(C::LIGHT_RED, err.to_string());
+                            ui.colored_label(colors(ui).hotfix, err.to_string());
                         }
                     }
                     ui.separator();
                     ScrollArea::both().show(ui, |ui| {
-                        ui.label(R::new(yaml).monospace().color(C::from_rgb(164, 205, 232)));
+                        ui.label(R::new(yaml).monospace());
                     });
                 });
         }
         egui::CentralPanel::default()
-            .frame(Frame::new().fill(C::from_rgb(22, 30, 43)).inner_margin(26))
+            .frame(Frame::new().fill(colors(ui).ground).inner_margin(26))
             .show(ui, |ui| {
                 ui.label(
                     R::new(if e.page < SETTINGS {
@@ -671,11 +658,10 @@ impl eframe::App for App {
                     } else {
                         "REPOSITORY SETTINGS"
                     })
-                    .small()
-                    .color(MINT),
+                    .small(),
                 );
-                ui.label(R::new(PAGES[e.page]).size(28.).strong());
-                ui.add_space(6.);
+                ui.label(R::new(PAGES[e.page]).heading());
+                gap(ui);
                 ScrollArea::vertical().id_salt(e.page).show(ui, |ui| {
                     let p = &mut self.policy;
                     match e.page {
@@ -744,10 +730,10 @@ impl Editor {
         if self.review {
             guide += "Get user approval before creating tags, pushing or publishing.\n";
         }
-        panel().show(ui, |ui| {
+        card(ui).show(ui, |ui| {
             ui.label(&guide);
         });
-        if ui.add(primary("Copy instructions")).clicked() {
+        if ui.add(primary(ui, "Copy instructions")).clicked() {
             ui.ctx().copy_text(guide);
         }
     }

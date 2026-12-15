@@ -44,7 +44,7 @@ impl Settings {
         standalone(ui, &mut p.release.assets);
         ui.add_space(6.);
         ui.separator();
-        ui.colored_label(MINT, "ZIP archive");
+        label(ui, "ZIP archive");
         let mut enabled = p.release.package.is_some();
         if ui
             .checkbox(&mut enabled, "Create a ZIP for releases")
@@ -63,7 +63,7 @@ impl Settings {
         };
         ui.spacing_mut().item_spacing.y = 6.;
         ui.separator();
-        ui.colored_label(MINT, "Archive name");
+        label(ui, "Archive name");
         ui.horizontal_wrapped(|ui| {
             ui.text_edit_singleline(&mut pkg.name);
             ui.label(".zip");
@@ -71,7 +71,7 @@ impl Settings {
         ui.label("Use {version} for the release number, for example app-1.2.0.zip.");
         ui.add_space(6.);
         ui.separator();
-        ui.colored_label(MINT, "Contents");
+        label(ui, "Contents");
         ui.label("Use paths from the repository root. Folders include hidden and ignored files.");
         ui.horizontal_wrapped(|ui| {
             for (label, path) in [
@@ -103,7 +103,7 @@ impl Settings {
         }
         ui.add_space(6.);
         ui.separator();
-        ui.colored_label(MINT, "Local output");
+        label(ui, "Local output");
         field(
             ui,
             "Destination folder (this session only)",
@@ -116,13 +116,13 @@ impl Settings {
             self.status.clear();
             self.snapshot = snapshot;
         }
-        let preview_clicked = ui.add(primary("Preview contents")).clicked();
+        let preview_clicked = ui.add(primary(ui, "Preview contents")).clicked();
         let mut build = false;
         if !self.status.is_empty() {
             ui.label(&self.status);
         }
         if let Some(plan) = &self.preview {
-            panel().show(ui, |ui| {
+            card(ui).show(ui, |ui| {
                 ui.set_width(ui.available_width());
                 ui.strong(format!(
                     "{} files · {} bytes",
@@ -169,7 +169,7 @@ impl Settings {
 }
 
 fn standalone(ui: &mut Ui, assets: &mut Option<assets::Recipe>) {
-    ui.colored_label(MINT, "Standalone files");
+    label(ui, "Standalone files");
     ui.label("Release individual files, such as a header or PDF. An agent can build and check them at the tag.");
     if assets.is_none() {
         ui.horizontal_wrapped(|ui|{

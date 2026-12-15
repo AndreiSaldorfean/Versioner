@@ -29,7 +29,7 @@ impl Editor {
             }
         }
         if let Some(settings) = &mut p.github {
-            panel().show(ui, |ui| settings_form(ui, settings));
+            card(ui).show(ui, |ui| settings_form(ui, settings));
         } else {
             ui.small("Work and Releases also run without issues. Enable a workflow under Git workflow to connect them.");
         }
@@ -47,7 +47,7 @@ impl Editor {
             }
         });
         if !self.output.is_empty() {
-            panel().show(ui, |ui| {
+            card(ui).show(ui, |ui| {
                 ui.set_width(ui.available_width());
                 ScrollArea::vertical()
                     .id_salt("github-result")

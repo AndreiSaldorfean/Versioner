@@ -291,7 +291,7 @@ impl Editor {
         };
         let line = shown.iter().map(|a| quote(a)).collect::<Vec<_>>().join(" ");
         ui.horizontal_wrapped(|ui| {
-            ui.label(R::new(format!("versioner {line}")).monospace().color(MINT));
+            ui.label(R::new(format!("versioner {line}")).monospace());
             if ui.small_button("Copy").clicked() {
                 ui.ctx().copy_text(format!("versioner {line}"));
             }

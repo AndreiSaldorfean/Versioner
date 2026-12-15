@@ -185,7 +185,7 @@ impl Runner {
             let button = if reviewed {
                 Button::new(label).min_size(egui::vec2(125., 34.))
             } else {
-                primary(label)
+                primary(ui, label)
             };
             if ui.add_enabled(idle && request.is_some(), button).clicked()
                 && let Some(request) = request.clone()
@@ -195,7 +195,7 @@ impl Runner {
                 self.spawn(ui.ctx().clone(), move || inspect(request, &execute, &state));
             }
             if reviewed
-                && ui.add_enabled(idle, primary(action)).clicked()
+                && ui.add_enabled(idle, primary(ui, action)).clicked()
                 && let Some(done) = self.done.take()
             {
                 self.spawn(ui.ctx().clone(), move || act(done, &execute, &state));
@@ -209,20 +209,20 @@ impl Runner {
             return;
         };
         if !done.applied && !current {
-            ui.colored_label(C::LIGHT_YELLOW, "The form changed. Preview it again.");
+            ui.colored_label(colors(ui).release, "The form changed. Preview it again.");
             return;
         }
         if !done.note.is_empty() {
-            ui.colored_label(C::LIGHT_YELLOW, done.note);
+            ui.colored_label(colors(ui).release, done.note);
         }
-        panel().show(ui, |ui| {
+        card(ui).show(ui, |ui| {
             ui.set_width(ui.available_width());
             ui.horizontal(|ui| {
                 let (color, label) = match (done.ok, done.applied) {
-                    (false, _) => (C::LIGHT_RED, "Failed"),
-                    (true, true) => (MINT, "Done"),
-                    (true, false) if done.request.apply.is_empty() => (MINT, "Result"),
-                    (true, false) => (C::LIGHT_YELLOW, "Preview   /   nothing has changed yet"),
+                    (false, _) => (colors(ui).hotfix, "Failed"),
+                    (true, true) => (colors(ui).ink, "Done"),
+                    (true, false) if done.request.apply.is_empty() => (colors(ui).ink, "Result"),
+                    (true, false) => (colors(ui).release, "Preview   /   nothing has changed yet"),
                 };
                 ui.colored_label(color, label);
                 if ui.small_button("Copy").clicked() {

@@ -161,7 +161,7 @@ impl Dashboard {
     pub(super) fn settings(&mut self, ui: &mut Ui, p: &mut Policy) {
         let config = &mut p.release;
         ui.spacing_mut().item_spacing.y = 6.;
-        ui.colored_label(MINT, "Release timing");
+        label(ui, "Release timing");
         ui.horizontal_wrapped(|ui| {
             if ui
                 .selectable_value(&mut config.strategy, Strategy::Manual, "Manual")
@@ -186,7 +186,7 @@ impl Dashboard {
         }
         ui.add_space(6.);
         ui.separator();
-        ui.colored_label(MINT, "Release rules");
+        label(ui, "Release rules");
         field(ui, "Required GitHub checks (optional)", &mut self.checks);
         ui.label("Enter check names separated by commas. All must pass on this commit.");
         config.required_checks = self
@@ -321,7 +321,10 @@ impl Editor {
                     "Push and open",
                     enabled,
                 );
-                ui.small("Merge both on GitHub with merge commits. Keep the branch until the release is tagged.");
+                help(
+                    ui,
+                    "Merge both on GitHub with merge commits. Keep the branch until the release is tagged.",
+                );
             }
             Guided::Tag => {
                 ui.label(format!(
@@ -376,25 +379,28 @@ impl Editor {
         if snapshot != d.snapshot {
             d.approving = false;
             ui.colored_label(
-                C::LIGHT_YELLOW,
+                colors(ui).release,
                 "Settings changed. Click Refresh to check the new release plan.",
             );
             return;
         }
         let Ok(info) = serde_json::from_str::<Value>(&self.output) else {
             if self.output.starts_with("Error:") {
-                ui.colored_label(C::LIGHT_YELLOW, &self.output);
+                ui.colored_label(colors(ui).release, &self.output);
                 ui.label("Resolve the problem, then click Refresh to try again.");
             } else {
-                ui.colored_label(MINT, &self.output);
+                ui.colored_label(colors(ui).ink, &self.output);
             }
             return;
         };
         if let Some(message) = info["pending_release"]["message"].as_str() {
             // This report has no version plan. The merged release comes first.
-            panel().show(ui, |ui| {
+            card(ui).show(ui, |ui| {
                 ui.set_width(ui.available_width());
-                ui.colored_label(C::LIGHT_YELLOW, "A merged release is waiting for its tag");
+                ui.colored_label(
+                    colors(ui).release,
+                    "A merged release is waiting for its tag",
+                );
                 ui.label(message);
             });
             return;
@@ -413,7 +419,7 @@ impl Editor {
         ui.label(format!(
             "Checked out on {checkout}   ·   Reviewing {branch}"
         ));
-        panel().show(ui, |ui| {
+        card(ui).show(ui, |ui| {
             ui.set_width(ui.available_width());
             ui.horizontal_wrapped(|ui| {
                 ui.label(R::new(info["current"].as_str().unwrap()).size(20.));
@@ -425,11 +431,15 @@ impl Editor {
                 ui.painter().arrow(
                     rect.left_center(),
                     egui::vec2(26., 0.),
-                    egui::Stroke::new(1.6, MINT),
+                    egui::Stroke::new(1.6, colors(ui).ink),
                 );
                 ui.label(R::new(tag).size(20.).strong());
                 ui.colored_label(
-                    if ready { MINT } else { C::LIGHT_YELLOW },
+                    if ready {
+                        colors(ui).ink
+                    } else {
+                        colors(ui).release
+                    },
                     if !ready {
                         "Blocked"
                     } else {
@@ -471,7 +481,7 @@ impl Editor {
                 let done = m["completed"].as_u64().unwrap();
                 ui.add(
                     egui::ProgressBar::new(done as f32 / total.max(1) as f32)
-                        .fill(MINT)
+                        .fill(colors(ui).ink)
                         .text(format!("{done} / {total} issues complete")),
                 );
                 ui.collapsing("Milestone issues", |ui| {
@@ -488,7 +498,7 @@ impl Editor {
             for check in info["checks"].as_array().unwrap() {
                 if check["passed"] == true {
                     ui.colored_label(
-                        MINT,
+                        colors(ui).ink,
                         format!("Passed   {}", check["name"].as_str().unwrap()),
                     );
                 }
@@ -501,7 +511,7 @@ impl Editor {
                 });
             } else {
                 for stop in info["blockers"].as_array().unwrap() {
-                    ui.colored_label(C::LIGHT_YELLOW, stop.as_str().unwrap());
+                    ui.colored_label(colors(ui).release, stop.as_str().unwrap());
                 }
             }
             if let Some(warnings) = info["warnings"].as_array()
@@ -524,13 +534,13 @@ impl Editor {
             ui.label(
                 "Create a local Git tag. Packaging and GitHub publication are separate steps.",
             );
-            if !d.approving && ui.add(primary(&format!("Release {tag}…"))).clicked() {
+            if !d.approving && ui.add(primary(ui, &format!("Release {tag}…"))).clicked() {
                 d.approving = true;
             }
             if d.approving {
                 ui.label(format!("Create local tag {tag} on {main}?"));
                 ui.monospace(head);
-                if ui.add(primary("Confirm local tag")).clicked() {
+                if ui.add(primary(ui, "Confirm local tag")).clicked() {
                     let head = head.to_owned();
                     let tag = tag.to_owned();
                     d.approving = false;
@@ -580,6 +590,7 @@ fn dashboard_does_not_change_reviewed_policy() -> Result<()> {
         editor.dashboard.snapshot = format!("Auto {yaml}");
         editor.output=json!({"head":"a".repeat(40),"branch":"develop","current":"1.0.0","tag":"v1.1.0","commits":[],"checks":[],"blockers":[],"ready":true,"milestone":{"title":"First milestone","total":2,"completed":2,"issues":[]}}).to_string();
         let ctx = egui::Context::default();
+        theme::install(&ctx);
         let mut output = ctx.run_ui(Default::default(), |ui| editor.release(ui, &mut p));
         output.textures_delta.clear();
         assert_eq!(yaml, serde_yaml::to_string(&p)?);
@@ -640,6 +651,7 @@ fn pending_release_report_is_shown() -> Result<()> {
     editor.output = json!({"branch":"develop","head":"a".repeat(40),"ready":false,"pending_release":{"tag":"v1.0.0","message":"Release v1.0.0 is untagged"},
         "blockers":["Release v1.0.0 is untagged"],"warnings":[],"tag":null,"next":null,"commits":[],"changelog":"","created":false,"checkout":"develop"}).to_string();
     let ctx = egui::Context::default();
+    theme::install(&ctx);
     let mut output = ctx.run_ui(Default::default(), |ui| editor.release(ui, &mut p));
     output.textures_delta.clear();
     assert!(editor.pending.is_none());

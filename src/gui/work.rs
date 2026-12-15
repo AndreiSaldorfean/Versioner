@@ -76,7 +76,7 @@ pub(super) fn optional_number(ui: &mut Ui, label: &str, value: &mut String) -> b
     field(ui, label, value);
     let valid = value.trim().is_empty() || number(value);
     if !valid {
-        ui.colored_label(C::LIGHT_YELLOW, "Enter a number or leave this empty.");
+        ui.colored_label(colors(ui).release, "Enter a number or leave this empty.");
     }
     valid
 }
@@ -336,8 +336,7 @@ impl Editor {
                 } else {
                     &w.branch
                 })
-                .monospace()
-                .color(MINT),
+                .monospace(),
             );
         });
         ui.horizontal_wrapped(|ui| {
@@ -352,7 +351,7 @@ impl Editor {
             }
         });
         if !w.error.is_empty() {
-            ui.colored_label(C::LIGHT_RED, &w.error);
+            ui.colored_label(colors(ui).hotfix, &w.error);
         }
         ui.separator();
         match w.tab {
@@ -425,9 +424,9 @@ impl Editor {
                 let limit = p.commit.max_subject_length;
                 ui.colored_label(
                     if length > limit {
-                        C::LIGHT_YELLOW
+                        colors(ui).release
                     } else {
-                        C::GRAY
+                        colors(ui).muted
                     },
                     format!("{length} of {limit} characters"),
                 );
@@ -560,7 +559,9 @@ mod tests {
     fn breaking_is_never_preselected() {
         let types = ["breaking", "chore", "feat", "fix"].map(String::from);
         let mut value = String::new();
-        let mut output = egui::Context::default().run_ui(Default::default(), |ui| {
+        let ctx = egui::Context::default();
+        theme::install(&ctx);
+        let mut output = ctx.run_ui(Default::default(), |ui| {
             choose(ui, "Type", &mut value, types.iter());
         });
         output.textures_delta.clear();
