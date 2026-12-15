@@ -1,13 +1,13 @@
 use super::*;
 use policy::Method;
 
-fn ask(label: &str) -> Result<String> {
+pub(crate) fn ask(label: &str) -> Result<String> {
     eprint!("{label} > ");
     let mut line = String::new();
     ensure!(io::stdin().read_line(&mut line)? > 0, "input cancelled");
     Ok(line.trim().to_owned())
 }
-fn yes(label: &str) -> Result<bool> {
+pub(crate) fn yes(label: &str) -> Result<bool> {
     match ask(label)?.as_str() {
         "y" | "yes" => Ok(true),
         "n" | "no" | "" => Ok(false),
@@ -146,16 +146,16 @@ pub fn issue_by_number(r: &Rules, id: &str) -> Result<Value> {
         .replace("### Acceptance criteria\n", "## Acceptance criteria\n");
     let (goal, criteria) = body
         .split_once("\n## Acceptance criteria\n")
-        .context("missing ## Acceptance criteria")?;
+        .with_context(|| format!("Issue #{id} needs a ## Acceptance criteria section"))?;
     ensure!(
         clear(title)
             && clear(
                 goal.trim()
                     .strip_prefix("## Goal\n")
-                    .context("missing ## Goal")?
+                    .with_context(|| format!("Issue #{id} needs a ## Goal section"))?
             )
             && clear(criteria.trim().trim_start_matches("- [ ] ")),
-        "provide a descriptive title, goal and acceptance criteria"
+        "Issue #{id} needs a descriptive title, goal and acceptance criteria"
     );
     Ok(
         json!({"number":id,"title":title,"body":body,"milestone":data["milestone"]["number"],"url":data["html_url"]}),
@@ -194,21 +194,7 @@ impl Ticket {
         let acceptance = field(self.acceptance, "How can we verify it?")?;
         let body = format!("## Goal\n{goal}\n\n## Acceptance criteria\n- [ ] {acceptance}");
         let url = if self.create {
-            let mut args = vec!["issue", "create", "--title", &title, "--body", &body];
-            let milestone;
-            if let Some(id) = self.milestone {
-                let info: Value = serde_json::from_str(&gh(&[
-                    "api",
-                    &format!("repos/{{owner}}/{{repo}}/milestones/{id}"),
-                ])?)?;
-                ensure!(info["state"] == "open", "select an open milestone");
-                milestone = info["title"]
-                    .as_str()
-                    .context("missing milestone title")?
-                    .to_owned();
-                args.extend(["--milestone", &milestone]);
-            }
-            Some(gh(&args)?)
+            Some(submit_ticket(&title, &body, self.milestone)?)
         } else {
             None
         };
@@ -222,11 +208,15 @@ pub fn route(
     base: Option<String>,
     method: Option<Method>,
 ) -> Result<Value> {
-    let w = r
-        .policy
-        .workflow
-        .as_ref()
-        .context("enable workflow first")?;
+    let Some(w) = &r.policy.workflow else {
+        let dest = &r.policy.branch.main;
+        ensure!(
+            &source != dest && base.as_ref().is_none_or(|b| b == dest),
+            "Expected a work branch targeting {dest}"
+        );
+        check_branch(r, &source)?;
+        return Ok(json!({"source":source,"base":dest,"method":method,"ticket":null}));
+    };
     if w.gitflow {
         return gitflow::route(r, source, base, method);
     }
@@ -251,4 +241,22 @@ pub fn route(
         check_branch(r, &source)?
     };
     Ok(json!({"source":source,"base":dest,"method":expected,"ticket":ticket}))
+}
+
+pub(crate) fn submit_ticket(title: &str, body: &str, milestone: Option<u64>) -> Result<String> {
+    let mut args = vec!["issue", "create", "--title", title, "--body", body];
+    let label;
+    if let Some(id) = milestone {
+        let info: Value = serde_json::from_str(&gh(&[
+            "api",
+            &format!("repos/{{owner}}/{{repo}}/milestones/{id}"),
+        ])?)?;
+        ensure!(info["state"] == "open", "select an open milestone");
+        label = info["title"]
+            .as_str()
+            .context("missing milestone title")?
+            .to_owned();
+        args.extend(["--milestone", &label]);
+    }
+    gh(&args)
 }

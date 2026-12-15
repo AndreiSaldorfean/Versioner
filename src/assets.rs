@@ -112,38 +112,13 @@ impl Args {
         );
         let out = std::env::current_dir()?.join(self.output.context("Specify --output")?);
         ensure!(!out.try_exists()?, "Select a new output directory");
-        let root = git(&["rev-parse", "--show-toplevel"])?;
-        let tmp = tempfile::tempdir()?;
+        let tmp = checkout(&head)?;
+        recipe.execute(tmp.path(), &version)?;
         let dir = tmp.path();
-        execute(
-            Command::new("git")
-                .args([
-                    "clone",
-                    "--quiet",
-                    "--no-local",
-                    "--no-checkout",
-                    "--",
-                    &root,
-                ])
-                .arg(dir),
-            "clone",
-        )?;
-        execute(
-            Command::new("git")
-                .current_dir(dir)
-                .args(["checkout", "--quiet", "--detach", &head]),
-            "checkout",
-        )?;
-        for (stage, args) in steps {
-            execute(
-                Command::new(&args[0]).args(&args[1..]).current_dir(dir),
-                stage,
-            )?;
-        }
         let mut outputs = Vec::new();
-        for file in &recipe.files {
-            let path = regular_file(dir, file)?;
-            outputs.push((path, out.join(Path::new(file).file_name().unwrap())));
+        for path in recipe.paths(dir)? {
+            let dest = out.join(path.file_name().unwrap());
+            outputs.push((path, dest));
         }
         fs::create_dir(&out)?;
         let mut copied = Vec::new();
@@ -181,4 +156,45 @@ fn regular_file(dir: &Path, file: &str) -> Result<PathBuf> {
         "Expected a non-empty file: {file}"
     );
     Ok(path)
+}
+
+pub(crate) fn checkout(head: &str) -> Result<tempfile::TempDir> {
+    let root = git(&["rev-parse", "--show-toplevel"])?;
+    let tmp = tempfile::tempdir()?;
+    let dir = tmp.path();
+    execute(
+        Command::new("git")
+            .args([
+                "clone",
+                "--quiet",
+                "--no-local",
+                "--no-checkout",
+                "--",
+                &root,
+            ])
+            .arg(dir),
+        "clone",
+    )?;
+    execute(
+        Command::new("git")
+            .current_dir(dir)
+            .args(["checkout", "--quiet", "--detach", head]),
+        "checkout",
+    )?;
+    Ok(tmp)
+}
+
+impl Recipe {
+    pub(crate) fn execute(&self, dir: &Path, version: &str) -> Result<()> {
+        for (stage, args) in self.commands(version)? {
+            execute(
+                Command::new(&args[0]).args(&args[1..]).current_dir(dir),
+                stage,
+            )?;
+        }
+        Ok(())
+    }
+    pub(crate) fn paths(&self, dir: &Path) -> Result<Vec<PathBuf>> {
+        self.files.iter().map(|f| regular_file(dir, f)).collect()
+    }
 }
