@@ -245,9 +245,12 @@ assets run build or check commands, review them and explicitly add
    **Review and merge the PRs on GitHub with merge commits.** Keep the
    branch until both destinations contain the release.
 3. Run `versioner release tag` from any branch. Versioner checks merged
-   same-repository release PRs on the production branch, oldest first.
+   same-repository release and hotfix PRs on the production branch, oldest first.
    It verifies the source tip reached develop and checks the predicted
-   version at the merge itself. In `--interactive` mode, confirm the displayed tag and commit to
+   version at the merge itself. A release takes its version from the branch
+   name. A hotfix takes the version predicted at its merge and must be a
+   patch bump. Merges already shipped in a later tag are skipped, and an
+   untagged hotfix blocks `release start` like an untagged release. In `--interactive` mode, confirm the displayed tag and commit to
    create a local annotated tag. A separate prompt offers to push that tag.
    The same command then offers to publish the GitHub Release. It reads
    `release` in the tagged `versioner.yaml`. When `changelog` is enabled it
@@ -286,9 +289,11 @@ assets run build or check commands, review them and explicitly add
    through tagging. A unique hotfix branch at the main merge's second parent
    bypasses milestone completion for a patch release. Required checks still apply.
 5. On main run `versioner readiness --current --json` and `versioner preview --json`.
-   Obtain fresh approval for the final **main** commit and tag. Run
-   `versioner release --tag "$REVIEWED_TAG" --head "$MAIN_SHA"`. This creates
-   a local annotated tag and rechecks the configured requirements. The CLI
+   Obtain fresh approval for the final **main** commit and tag. Preview
+   `versioner release --tag "$REVIEWED_TAG" --head "$MAIN_SHA"`, which checks the
+   tag, commit and readiness without changing anything. Add `--apply` to create
+   the local annotated tag; this rechecks the configured requirements.
+   Prefer `versioner release tag` for merged release and hotfix PRs. The CLI
    cannot establish who approved a command. Tag pushes need separate approval.
 
 ### Standalone release files
@@ -410,7 +415,8 @@ No history rewrite is needed. A separate merge into develop can leave the tag
 itself off develop while preserving the correct baseline.
 
 Preview `versioner publish v1.2.0 --json` for a notes-only GitHub release.
-After approval to push the tag and publish, add `--apply --head FULL_SHA`.
+Add `--head FULL_SHA` to also check the reviewed commit; it still only previews.
+After approval to push the tag and publish, add `--apply` with `--head`.
 Projects with their own asset publication workflow should follow that workflow.
 
 Branch protection and required checks on the Git host are separate. A local
