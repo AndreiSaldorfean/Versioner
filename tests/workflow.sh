@@ -61,9 +61,12 @@ git commit -qm 'fix(cli): handle errors' -m Why --allow-empty
 reject "$v" release --tag v1.3.0 --head "$old"
 head=$(git rev-parse HEAD)
 touch dirty
-reject "$v" release --tag v1.3.0 --head "$head"
+reject "$v" release --tag v1.3.0 --head "$head" --apply
 rm dirty
-"$v" release --tag v1.3.0 --head "$head"
+# The manual form previews first and only tags with --apply.
+"$v" release --tag v1.3.0 --head "$head" --json | grep -q '"next_step":"Preview only'
+test -z "$(git tag -l v1.3.0)"
+"$v" release --tag v1.3.0 --head "$head" --apply
 test "$(git cat-file -t v1.3.0)" = tag
 "$v" preview --json | grep -q '"tag":null'
 git commit -qm invalid --allow-empty
@@ -198,7 +201,7 @@ reject "$v" candidate --tag v0.1.0 --head "$dev" --number 1
 test "$(git rev-parse 'v0.1.0-rc.1^{}')" = "$rc"
 "$v" preview --json | grep -q '"tag":"v0.1.0"'
 merge_work main release/0.1.0
-reject "$v" release --head "$(git rev-parse HEAD)" --tag v0.1.0
+reject "$v" release --head "$(git rev-parse HEAD)" --tag v0.1.0 --apply
 git tag v0.1.0
 "$v" readiness --json > .git/missing
 grep -q '"ready":false' .git/missing
@@ -207,12 +210,12 @@ git tag -d v0.1.0
 merge_work develop release/0.1.0
 git switch -q main
 MILESTONE=open
-reject "$v" release --head "$(git rev-parse HEAD)" --tag v0.1.0
+reject "$v" release --head "$(git rev-parse HEAD)" --tag v0.1.0 --apply
 MILESTONE=closed
 CHECK=failure
-reject "$v" release --head "$(git rev-parse HEAD)" --tag v0.1.0
+reject "$v" release --head "$(git rev-parse HEAD)" --tag v0.1.0 --apply
 CHECK=success
-"$v" release --head "$(git rev-parse HEAD)" --tag v0.1.0
+"$v" release --head "$(git rev-parse HEAD)" --tag v0.1.0 --apply
 MILESTONE=open
 git switch -q develop
 "$v" branch hotfix/login --create
@@ -222,10 +225,10 @@ git commit --allow-empty -m 'fix(core): repair login' -m Why
 merge_work develop hotfix/login
 merge_work main hotfix/login
 CHECK=failure
-reject "$v" release --head "$(git rev-parse HEAD)" --tag v0.1.1
+reject "$v" release --head "$(git rev-parse HEAD)" --tag v0.1.1 --apply
 CHECK=success
 "$v" readiness --current --json | grep -q '"strategy":"hotfix"'
-"$v" release --head "$(git rev-parse HEAD)" --tag v0.1.1
+"$v" release --head "$(git rev-parse HEAD)" --tag v0.1.1 --apply
 git switch -q develop
 "$v" preview --json | grep -q '"current":"0.1.1"'
 "$v" preview --json | grep -q '"tag":null'

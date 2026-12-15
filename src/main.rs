@@ -45,8 +45,8 @@ enum Action {
     #[command(hide = true)]
     Publish {
         tag: String,
-        /// Approve the exact commit from the preview
-        #[arg(long, requires = "apply")]
+        /// Check the exact commit from the preview
+        #[arg(long)]
         head: Option<String>,
         /// Push the tag and create the GitHub release
         #[arg(long, requires = "head")]
@@ -213,7 +213,7 @@ enum Action {
         subcommand_negates_reqs = true,
         args_conflicts_with_subcommands = true,
         override_usage = "versioner release <COMMAND> [OPTIONS]",
-        after_help = "Preview each step by default. Add --apply to execute or --interactive for prompts.\nRun start, then pr. Merge on GitHub, then run tag to push and publish.\nAdvanced commands: versioner prepare, candidate, publish. See versioner --help-all.\nFor manual local tagging use versioner release --tag TAG --head SHA."
+        after_help = "Preview each step by default. Add --apply to execute or --interactive for prompts.\nRun start, then pr. Merge on GitHub, then run tag to push and publish.\nAdvanced commands: versioner prepare, candidate, publish. See versioner --help-all.\nFor manual local tagging preview versioner release --tag TAG --head SHA, then add --apply."
     )]
     #[command(display_order = 6)]
     Release {
@@ -223,6 +223,9 @@ enum Action {
         tag: Option<String>,
         #[arg(long, required = true, hide = true)]
         head: Option<String>,
+        /// Create the local tag. Without it, only preview the manual tag
+        #[arg(long, hide = true)]
+        apply: bool,
     },
 }
 
@@ -464,7 +467,7 @@ fn run(action: Action, json_output: bool) -> Result<Value> {
     let r = Rules::parse(&yaml)?;
     match action {
         Action::Commands | Action::Assets(_) => unreachable!(),
-        Action::Publish { tag, head, .. } => github::publish(&r, &tag, head),
+        Action::Publish { tag, head, apply } => github::publish(&r, &tag, head, apply),
         Action::Doctor => diagnostics::doctor(&r),
         Action::SyncBranches { apply } => diagnostics::sync(&r, apply),
         Action::Start(args) => args.run(&r),
@@ -663,10 +666,33 @@ fn run(action: Action, json_output: bool) -> Result<Value> {
         Action::Release {
             step: Some(step), ..
         } => step.run(&r, json_output),
-        Action::Release { tag, head, .. } => preview(
-            &r,
-            Some((tag.context("missing tag")?, head.context("missing head")?)),
-        ),
+        Action::Release {
+            tag, head, apply, ..
+        } => {
+            let (tag, head) = (tag.context("missing tag")?, head.context("missing head")?);
+            if apply {
+                return preview(&r, Some((tag, head)));
+            }
+            ensure!(
+                current()? == r.policy.branch.main,
+                "release from {} only",
+                r.policy.branch.main
+            );
+            let plan = preview(&r, None)?;
+            ensure!(
+                plan["tag"] == tag.as_str() && plan["head"] == head.as_str(),
+                "Preview predicts {} at {}. Review it before tagging.",
+                plan["tag"],
+                plan["head"]
+            );
+            let hotfix = r.gitflow() && readiness::is_hotfix(&r, &head)?;
+            let mut plan = readiness::assess(&r, plan, hotfix)?;
+            plan["next_step"] = json!(format!(
+                "Preview only. Run versioner release --tag {tag} --head {head} --apply on {} to create the local tag.",
+                r.policy.branch.main
+            ));
+            Ok(plan)
+        }
     }
 }
 fn output(value: impl std::fmt::Display) {
@@ -688,6 +714,11 @@ fn main() {
             | Action::SyncBranches { apply: false }
             | Action::Sync(github::Sync { apply: false, .. })
             | Action::Publish { apply: false, .. }
+            | Action::Release {
+                step: None,
+                apply: false,
+                ..
+            }
             | Action::CloseMilestone { apply: false, .. }
             | Action::Ticket(workflow::Ticket { create: false, .. })
             | Action::Finish {

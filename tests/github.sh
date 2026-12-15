@@ -227,9 +227,12 @@ git merge --no-ff --no-commit release/6-0.1.0
 git commit --no-edit
 git push -q origin main
 sha=$(git rev-parse HEAD)
-"$v" release --head "$sha" --tag v0.1.0
+"$v" release --head "$sha" --tag v0.1.0 --apply
 CONTAINS=identical "$v" publish v0.1.0 --json | grep -q '"published":false'
 test ! -e .git/published
+# --head alone previews and checks the commit; only --apply acts.
+CONTAINS=identical "$v" publish v0.1.0 --head "$sha" --json | grep -q '"published":false'
+CONTAINS=identical reject "$v" publish v0.1.0 --head stale
 CONTAINS=identical reject "$v" publish v0.1.0 --head stale --apply
 CONTAINS=identical "$v" publish v0.1.0 --head "$sha" --apply
 test -f .git/published
@@ -322,3 +325,4 @@ test -z "$(git tag -l v0.2.0)"
 test -f .git/guided-published
 test "$(git rev-parse 'v0.2.0^{}')" = "$squash"
 CONTAINS=identical "$v" publish v0.2.0 --json | grep -q '"published":false'
+

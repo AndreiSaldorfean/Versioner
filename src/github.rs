@@ -952,7 +952,7 @@ pub fn close_milestone(r: &Rules, tag: &str, apply: bool) -> Result<Value> {
     )
 }
 
-pub fn publish(r: &Rules, tag: &str, approved: Option<String>) -> Result<Value> {
+pub fn publish(r: &Rules, tag: &str, approved: Option<String>, apply: bool) -> Result<Value> {
     let repo = repo()?;
     ensure!(
         r.tag.is_match(tag) && !tag.starts_with('-'),
@@ -999,7 +999,15 @@ pub fn publish(r: &Rules, tag: &str, approved: Option<String>) -> Result<Value> 
     }
     contains(&head, main)?;
     let mut result = json!({"repository":repo["nameWithOwner"],"tag":tag,"head":head,"notes":notes,"published":false,"assets_included":false});
-    if let Some(approved) = approved {
+    if let Some(approved) = &approved {
+        ensure!(*approved == head, "Review the current tag commit first");
+    }
+    if !apply {
+        result["next_step"] = json!(format!(
+            "Preview only. Run versioner publish {tag} --head {head} --apply to push the tag and publish."
+        ));
+    }
+    if let Some(approved) = approved.filter(|_| apply) {
         ensure!(approved == head, "Review the current tag commit first");
         push_tag(tag, &head, &object)?;
         let url = create_release(tag, &head, &notes, &[])?;
