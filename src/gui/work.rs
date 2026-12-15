@@ -336,7 +336,14 @@ impl Editor {
                 } else {
                     &w.branch
                 })
-                .monospace(),
+                .monospace()
+                .color(if gitflow && w.branch == "develop" {
+                    colors(ui).develop
+                } else if w.branch == p.branch.main {
+                    colors(ui).main
+                } else {
+                    colors(ui).feature
+                }),
             );
         });
         ui.horizontal_wrapped(|ui| {

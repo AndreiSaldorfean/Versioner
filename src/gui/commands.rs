@@ -24,6 +24,12 @@ pub(super) struct Commands {
     stdin: String,
 }
 
+impl Commands {
+    pub fn open(&mut self, name: &str) {
+        self.selected = name.into();
+    }
+}
+
 fn names() -> Vec<(String, Vec<String>)> {
     display::commands()
         .as_array()

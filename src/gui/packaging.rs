@@ -1,5 +1,6 @@
 use super::*;
 use package::{Package, Plan};
+use theme::check;
 
 pub(super) struct Settings {
     destination: String,
@@ -34,7 +35,7 @@ impl Settings {
                 Ok(Err(err)) => self.status = format!("{err:#}"),
                 Err(std::sync::mpsc::TryRecvError::Empty) => {
                     ui.spinner();
-                    ui.label("Reading package files…");
+                    help(ui, "Reading package files…");
                     return;
                 }
                 Err(_) => self.status = "Package operation interrupted".into(),
@@ -42,14 +43,10 @@ impl Settings {
             self.pending = None;
         }
         standalone(ui, &mut p.release.assets);
-        ui.add_space(6.);
-        ui.separator();
+        gap(ui);
         label(ui, "ZIP archive");
         let mut enabled = p.release.package.is_some();
-        if ui
-            .checkbox(&mut enabled, "Create a ZIP for releases")
-            .changed()
-        {
+        if check(ui, &mut enabled, "Create a ZIP for releases").changed() {
             p.release.package = enabled.then(|| Package {
                 name: "release-{version}".into(),
                 paths: vec!["README.md".into()],
@@ -57,30 +54,34 @@ impl Settings {
             self.preview = None;
             self.status.clear();
         }
-        ui.label("Bundle existing files after tagging. Nothing is uploaded or installed.");
+        help(
+            ui,
+            "Bundle existing files after tagging. Nothing is uploaded or installed.",
+        );
         let Some(pkg) = &mut p.release.package else {
             return;
         };
-        ui.spacing_mut().item_spacing.y = 6.;
-        ui.separator();
+        gap(ui);
         label(ui, "Archive name");
-        ui.horizontal_wrapped(|ui| {
-            ui.text_edit_singleline(&mut pkg.name);
-            ui.label(".zip");
-        });
-        ui.label("Use {version} for the release number, for example app-1.2.0.zip.");
-        ui.add_space(6.);
-        ui.separator();
+        ui.add(theme::edit(&mut pkg.name));
+        help(
+            ui,
+            "The name ends in .zip. Use {version} for the release number, for example app-1.2.0.zip.",
+        );
+        gap(ui);
         label(ui, "Contents");
-        ui.label("Use paths from the repository root. Folders include hidden and ignored files.");
+        help(
+            ui,
+            "Use paths from the repository root. Folders include hidden and ignored files.",
+        );
         ui.horizontal_wrapped(|ui| {
             for (label, path) in [
-                ("+ Documentation", "docs"),
-                ("+ Installer", "dist/setup.exe"),
-                ("+ ZIP", "dist/assets.zip"),
-                ("+ File or folder", ""),
+                ("Add documentation", "docs"),
+                ("Add installer", "dist/setup.exe"),
+                ("Add ZIP", "dist/assets.zip"),
+                ("Add file or folder", ""),
             ] {
-                if ui.button(label).clicked() {
+                if ui.add(secondary(label)).clicked() {
                     pkg.paths.push(path.into());
                 }
             }
@@ -89,11 +90,11 @@ impl Settings {
         for (i, path) in pkg.paths.iter_mut().enumerate() {
             ui.horizontal(|ui| {
                 ui.add(
-                    egui::TextEdit::singleline(path)
-                        .desired_width((ui.available_width() - 90.).max(100.))
+                    theme::edit(path)
+                        .desired_width((ui.available_width() - 120.).max(100.))
                         .hint_text("README.md"),
                 );
-                if ui.button("Remove").clicked() {
+                if ui.add(secondary("Remove")).clicked() {
                     remove = Some(i);
                 }
             });
@@ -101,8 +102,7 @@ impl Settings {
         if let Some(i) = remove {
             pkg.paths.remove(i);
         }
-        ui.add_space(6.);
-        ui.separator();
+        gap(ui);
         label(ui, "Local output");
         field(
             ui,
@@ -132,7 +132,7 @@ impl Settings {
                 ui.monospace(plan.output.display().to_string());
                 if let Some(tag) = &plan.tag {
                     ui.label(format!("{tag} · {}", &plan.head[..8]));
-                    build = ui.button("Build ZIP").clicked();
+                    build = ui.add(secondary("Build ZIP")).clicked();
                 } else {
                     ui.label(
                         "Build ZIP becomes available when the current commit has a release tag.",
@@ -170,13 +170,16 @@ impl Settings {
 
 fn standalone(ui: &mut Ui, assets: &mut Option<assets::Recipe>) {
     label(ui, "Standalone files");
-    ui.label("Release individual files, such as a header or PDF. An agent can build and check them at the tag.");
+    help(
+        ui,
+        "Release individual files, such as a header or PDF. An agent can build and check them at the tag.",
+    );
     if assets.is_none() {
         ui.horizontal_wrapped(|ui|{
-            if ui.button("+ Existing file").clicked(){
+            if ui.add(secondary("Add existing file")).clicked(){
                 *assets=Some(assets::Recipe{files:vec![String::new()],..Default::default()});
             }
-            if ui.button("+ Generated header example").clicked(){
+            if ui.add(secondary("Add generated header example")).clicked(){
                 *assets=Some(assets::Recipe{
                     files:vec!["dist/libobd2.h".into()],
                     build:vec!["python3 scripts/amalgamate.py -o dist/libobd2.h --version {version}".into()],
@@ -193,21 +196,21 @@ fn standalone(ui: &mut Ui, assets: &mut Option<assets::Recipe>) {
         rows(ui,"Files",&mut recipe.files,"docs/manual.pdf");
         rows(ui,"Build commands",&mut recipe.build,"python3 scripts/build.py --version {version}");
         rows(ui,"Checks",&mut recipe.check,"make check");
-        ui.label("Commands run in order with your permissions. Leave both lists empty for existing files.");
+        help(ui, "Commands run in order with your permissions. Leave both lists empty for existing files.");
         ui.collapsing("Agent instructions",|ui|{
-            ui.label("Save and commit the recipe before tagging. Review the tagged commands first.");
+            help(ui, "Save and commit the recipe before tagging. Review the tagged commands first.");
             ui.monospace("versioner assets --tag TAG --json");
-            ui.label("After approval, add these options to build in a temporary checkout.");
+            help(ui, "After approval, add these options to build in a temporary checkout.");
             ui.monospace("--build --head SHA --output NEW_DIRECTORY");
         });
-        if ui.small_button("Remove standalone recipe").clicked(){*assets=None;}
+        if ui.add(secondary("Remove standalone recipe")).clicked(){*assets=None;}
     });
 }
 
 fn rows(ui: &mut Ui, label: &str, values: &mut Vec<String>, hint: &str) {
     ui.horizontal(|ui| {
         ui.strong(label);
-        if ui.small_button("+ Add").clicked() {
+        if ui.add(secondary("Add")).clicked() {
             values.push(String::new());
         }
     });
@@ -215,11 +218,11 @@ fn rows(ui: &mut Ui, label: &str, values: &mut Vec<String>, hint: &str) {
     for (index, value) in values.iter_mut().enumerate() {
         ui.horizontal(|ui| {
             ui.add(
-                egui::TextEdit::singleline(value)
+                theme::edit(value)
                     .hint_text(hint)
-                    .desired_width((ui.available_width() - 90.).max(100.)),
+                    .desired_width((ui.available_width() - 120.).max(100.)),
             );
-            if ui.button("Remove").clicked() {
+            if ui.add(secondary("Remove")).clicked() {
                 remove = Some(index);
             }
         });

@@ -10,7 +10,6 @@ mod package;
 mod policy;
 mod readiness;
 mod release;
-mod timeline;
 mod workflow;
 use anyhow::{Context, Result, ensure};
 use clap::{Parser, Subcommand};

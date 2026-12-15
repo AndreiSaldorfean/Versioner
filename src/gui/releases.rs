@@ -1,6 +1,7 @@
 use super::*;
 use policy::Strategy;
 use runner::Request;
+use theme::{check, radio};
 
 #[derive(Default)]
 pub(super) struct Dashboard {
@@ -36,12 +37,6 @@ fn guided_step(info: &Value, main: &str) -> Guided {
     }
 }
 impl Dashboard {
-    pub(super) fn new(p: &Policy) -> Self {
-        Self {
-            checks: p.release.required_checks.join(", "),
-            ..Default::default()
-        }
-    }
     pub(super) fn show_policy(&mut self, p: &Policy) {
         self.checks = p.release.required_checks.join(", ");
     }
@@ -160,35 +155,40 @@ fn inspect_dashboard(r: &Rules, view: View) -> Result<Value> {
 impl Dashboard {
     pub(super) fn settings(&mut self, ui: &mut Ui, p: &mut Policy) {
         let config = &mut p.release;
-        ui.spacing_mut().item_spacing.y = 6.;
-        label(ui, "Release timing");
-        ui.horizontal_wrapped(|ui| {
-            if ui
-                .selectable_value(&mut config.strategy, Strategy::Manual, "Manual")
-                .changed()
-            {
-                config.milestone = None;
-            }
-            ui.selectable_value(
-                &mut config.strategy,
-                Strategy::Milestone,
-                "GitHub milestone",
-            );
-        });
-        if config.strategy == Strategy::Milestone {
-            ui.horizontal(|ui| {
-                ui.label("Milestone number");
-                ui.add(egui::DragValue::new(config.milestone.get_or_insert(1)).range(1..=u64::MAX));
-            });
-            ui.label("Complete every issue first. Keep the release ticket outside this milestone.");
-        } else {
-            ui.label("You decide when to release. No milestone is required.");
+        label(ui, "When to release");
+        let before = config.strategy == Strategy::Milestone;
+        let mut planned = before;
+        radio(ui, &mut planned, false, "When you decide");
+        radio(
+            ui,
+            &mut planned,
+            true,
+            "When every issue in a GitHub milestone is done",
+        );
+        if planned != before {
+            config.strategy = if planned {
+                Strategy::Milestone
+            } else {
+                Strategy::Manual
+            };
+            config.milestone = planned.then_some(1);
         }
-        ui.add_space(6.);
-        ui.separator();
-        label(ui, "Release rules");
-        field(ui, "Required GitHub checks (optional)", &mut self.checks);
-        ui.label("Enter check names separated by commas. All must pass on this commit.");
+        if planned {
+            gap(ui);
+            label(ui, "Milestone number");
+            let number = config.milestone.get_or_insert(1);
+            ui.add_sized(
+                [120., 44.],
+                egui::DragValue::new(number).range(1..=u64::MAX),
+            );
+            help(ui, "Keep the release ticket outside this milestone.");
+        }
+        gap(ui);
+        field(ui, "Required GitHub checks", &mut self.checks);
+        help(
+            ui,
+            "Optional. Separate the names with commas. All must pass on the released commit.",
+        );
         config.required_checks = self
             .checks
             .split(',')
@@ -196,17 +196,19 @@ impl Dashboard {
             .filter(|s| !s.is_empty())
             .map(String::from)
             .collect();
-        ui.collapsing("Version and changelog", |ui| {
-            ui.label(
-                "Use the initial version until the first release tag. The pattern names each tag.",
-            );
-            field(ui, "Initial version", &mut config.initial);
-            field(ui, "Tag pattern", &mut config.tag_format);
-            ui.checkbox(
-                &mut config.changelog,
-                "Render release notes and CHANGELOG.md with git-cliff",
-            );
-        });
+        gap(ui);
+        field(ui, "First version", &mut config.initial);
+        help(ui, "Used until the first release tag exists.");
+        gap(ui);
+        field(ui, "Tag pattern", &mut config.tag_format);
+        let example = config.tag_format.replace("{version}", "1.2.0");
+        help(ui, &format!("Example: {example}"));
+        gap(ui);
+        check(
+            ui,
+            &mut config.changelog,
+            "Write release notes and CHANGELOG.md with git-cliff",
+        );
     }
 }
 
@@ -584,9 +586,9 @@ fn dashboard_does_not_change_reviewed_policy() -> Result<()> {
         }
         let yaml = serde_yaml::to_string(&p)?;
         let mut editor = Editor {
-            dashboard: Dashboard::new(&p),
             ..Default::default()
         };
+        editor.show_policy(&p);
         editor.dashboard.snapshot = format!("Auto {yaml}");
         editor.output=json!({"head":"a".repeat(40),"branch":"develop","current":"1.0.0","tag":"v1.1.0","commits":[],"checks":[],"blockers":[],"ready":true,"milestone":{"title":"First milestone","total":2,"completed":2,"issues":[]}}).to_string();
         let ctx = egui::Context::default();
@@ -644,9 +646,9 @@ fn guided_step_follows_the_repository() {
 fn pending_release_report_is_shown() -> Result<()> {
     let mut p = Rules::parse(include_str!("../default.yaml"))?.policy;
     let mut editor = Editor {
-        dashboard: Dashboard::new(&p),
         ..Default::default()
     };
+    editor.show_policy(&p);
     editor.dashboard.snapshot = format!("Auto {}", serde_yaml::to_string(&p)?);
     editor.output = json!({"branch":"develop","head":"a".repeat(40),"ready":false,"pending_release":{"tag":"v1.0.0","message":"Release v1.0.0 is untagged"},
         "blockers":["Release v1.0.0 is untagged"],"warnings":[],"tag":null,"next":null,"commits":[],"changelog":"","created":false,"checkout":"develop"}).to_string();

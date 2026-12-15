@@ -244,6 +244,167 @@ pub fn card(ui: &Ui) -> Frame {
         .corner_radius(4)
 }
 
+pub fn title(ui: &mut Ui, text: &str) {
+    ui.label(RichText::new(text).heading());
+}
+fn toggle(ui: &mut Ui, on: bool, text: &str, round: bool) -> egui::Response {
+    let c = colors(ui);
+    let width = (ui.available_width() - 30.).max(40.);
+    let text_layout = ui
+        .painter()
+        .layout(text.to_owned(), regular(16.), c.ink, width);
+    let size = vec2(text_layout.size().x + 30., text_layout.size().y.max(28.));
+    let (rect, response) = ui.allocate_exact_size(size, egui::Sense::click());
+    let enabled = ui.is_enabled();
+    response.widget_info(|| {
+        let role = if round {
+            egui::Role::RadioButton
+        } else {
+            egui::Role::CheckBox
+        };
+        WidgetInfo::selected(role, enabled, on, text)
+    });
+    let mark = egui::Rect::from_min_size(
+        egui::pos2(rect.left(), rect.center().y - 10.),
+        vec2(20., 20.),
+    );
+    let p = ui.painter();
+    let edge = Stroke::new(1., if response.hovered() { c.ink } else { c.edge });
+    if round {
+        p.circle(mark.center(), 9.5, c.field, edge);
+        if on {
+            p.circle_filled(mark.center(), 6., c.ink);
+        }
+    } else {
+        let fill = if on { c.ink } else { c.field };
+        p.rect(mark, 2, fill, edge, egui::StrokeKind::Inside);
+        if on {
+            let at = |x, y| mark.min + vec2(x, y);
+            p.line(
+                vec![at(4.5, 10.5), at(8.5, 14.5), at(15.5, 5.5)],
+                Stroke::new(2.5, c.on),
+            );
+        }
+    }
+    let top = rect.center().y - text_layout.size().y / 2.;
+    p.galley(egui::pos2(rect.left() + 30., top), text_layout, c.ink);
+    response
+}
+pub fn check(ui: &mut Ui, on: &mut bool, text: &str) -> egui::Response {
+    let mut response = toggle(ui, *on, text, false);
+    if response.clicked() {
+        *on = !*on;
+        response.mark_changed();
+    }
+    response
+}
+pub fn radio<T: PartialEq>(ui: &mut Ui, value: &mut T, this: T, text: &str) -> egui::Response {
+    let mut response = toggle(ui, *value == this, text, true);
+    if response.clicked() && *value != this {
+        *value = this;
+        response.mark_changed();
+    }
+    response
+}
+/// A drop-down list of `(value, label, enabled)` with its label above it.
+pub fn choice<T: PartialEq + Clone>(
+    ui: &mut Ui,
+    text: &str,
+    width: f32,
+    value: &mut T,
+    options: &[(T, String, bool)],
+) {
+    ui.vertical(|ui| {
+        ui.set_width(width);
+        if !text.is_empty() {
+            label(ui, text);
+        }
+        ui.spacing_mut().interact_size.y = 44.;
+        let shown = options
+            .iter()
+            .find(|(v, ..)| v == value)
+            .map_or("Not set", |(_, name, _)| name);
+        egui::ComboBox::from_id_salt(text)
+            .width(width)
+            .truncate()
+            .selected_text(shown)
+            .show_ui(ui, |ui| {
+                for (option, name, enabled) in options {
+                    ui.add_enabled_ui(*enabled, |ui| {
+                        ui.selectable_value(value, option.clone(), name);
+                    });
+                }
+            });
+    });
+}
+/// A bordered message. `lead` is its first, heavier words.
+pub fn notice(ui: &mut Ui, edge: C, lead: &str, text: &str, add: impl FnOnce(&mut Ui)) {
+    let c = colors(ui);
+    Frame::new()
+        .fill(c.surface)
+        .stroke(Stroke::new(1., edge))
+        .inner_margin(14)
+        .corner_radius(4)
+        .show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.spacing_mut().item_spacing.y = 10.;
+            let mut job = egui::text::LayoutJob::default();
+            let format = |font| egui::TextFormat {
+                font_id: font,
+                color: c.ink,
+                ..Default::default()
+            };
+            if !lead.is_empty() {
+                job.append(lead, 0., format(semibold(16.)));
+                job.append(" ", 0., format(regular(16.)));
+            }
+            job.append(text, 0., format(regular(16.)));
+            ui.add(egui::Label::new(job).wrap());
+            add(ui);
+        });
+}
+/// Text that acts like a link.
+pub fn link(ui: &mut Ui, text: &str) -> egui::Response {
+    ui.add(egui::Link::new(RichText::new(text).font(regular(15.))))
+}
+/// Lay out `add` in a fixed part of the window with its own background.
+pub fn region<R>(
+    ui: &mut Ui,
+    name: &str,
+    rect: egui::Rect,
+    fill: C,
+    margin: egui::Margin,
+    add: impl FnOnce(&mut Ui) -> R,
+) -> R {
+    ui.painter().rect_filled(rect, 0, fill);
+    let inner = rect - margin;
+    ui.scope_builder(egui::UiBuilder::new().id_salt(name).max_rect(inner), |ui| {
+        ui.set_clip_rect(rect.intersect(ui.clip_rect()));
+        add(ui)
+    })
+    .inner
+}
+/// A thick outline around the focused control, kept inside `areas`.
+pub fn focus_ring(ui: &Ui, areas: &[egui::Rect]) {
+    let Some(response) = ui
+        .ctx()
+        .memory(|m| m.focused())
+        .and_then(|id| ui.ctx().read_response(id))
+    else {
+        return;
+    };
+    let rect = response.rect;
+    let area = areas.iter().find(|a| a.contains(rect.center()));
+    if let Some(area) = area {
+        ui.painter().with_clip_rect(*area).rect_stroke(
+            rect.expand(2.),
+            6,
+            Stroke::new(3., colors(ui).main),
+            egui::StrokeKind::Outside,
+        );
+    }
+}
+
 #[test]
 fn every_weight_is_registered() {
     let ctx = egui::Context::default();
