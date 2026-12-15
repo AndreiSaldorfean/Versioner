@@ -41,6 +41,14 @@ printf 'fix(bad): scope\n\nWhy' | reject "$v" validate
 printf '%s' '["fix(cli): handle errors\n\nWhy","breaking(core): drop v1\n\nWhy"]' | "$v" plan --json | grep -q '"bump":"major"'
 printf 'feat(core)!: remove api\n\nWhy' | "$v" validate | grep -q '^Valid commit (version bump: major)'
 printf 'fix(core): change api\n\nWhy\n\nBREAKING CHANGE: remove api' | "$v" validate --json | grep -q '"bump":"major"'
+# Trailers after the footer, or text on its next line, must not hide the bump.
+for footer in 'BREAKING CHANGE: x\n\nRefs #3' 'BREAKING-CHANGE: x\n\nCo-Authored-By: A <a@example.org>' \
+ 'BREAKING CHANGE: x\nRefs #3' 'BREAKING CHANGE:\n- remove api' 'BREAKING CHANGE: x\r\n\r\nRefs #3'; do
+ printf "fix(core): change api\n\n$footer\n" | "$v" validate --json | grep -q '"bump":"major"'
+done
+for prose in 'This is no BREAKING CHANGE: really' 'BREAKING CHANGE:' 'BREAKING CHANGES: none'; do
+ printf "fix(core): change api\n\n$prose\n" | "$v" validate --json | grep -q '"bump":"patch"'
+done
 printf '%s' '["fix(ui): wrong","fix(core):missing space","feat(core): ok\n\nWhy"]' | reject "$v" plan --json > .git/errors
 grep -q '"message":1' .git/errors
 grep -q '"message":2' .git/errors
