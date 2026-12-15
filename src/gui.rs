@@ -1,5 +1,6 @@
 mod commands;
 mod integration;
+mod map;
 mod packaging;
 mod releases;
 mod rules;
@@ -25,6 +26,8 @@ enum Section {
 struct Editor {
     section: Section,
     releases: bool,
+    map: map::Loader,
+    stop: map::Stop,
     // Rules
     rule: Rule,
     kind: String,
@@ -88,6 +91,7 @@ pub fn open(
         check_tests: true,
         ..Default::default()
     };
+    editor.map.refresh();
     editor.show_policy(&r.policy);
     let app = App {
         path,
@@ -158,6 +162,14 @@ impl Editor {
     /// The saved policy changed.
     fn saved(&mut self) {
         self.work.refresh();
+        self.map.refresh();
+        self.runner.clear();
+    }
+    fn open(&mut self, stop: map::Stop) {
+        self.stop = stop;
+        self.releases = stop >= map::Stop::Release;
+        self.work.open(stop);
+        self.dashboard.open(stop);
         self.runner.clear();
     }
     fn busy(&self) -> bool {
@@ -189,6 +201,7 @@ impl App {
         let e = &mut self.editor;
         e.work.finished(&e.runner);
         e.work.refresh();
+        e.map.refresh();
         if e.pending.is_none() {
             e.output.clear();
         }
@@ -203,12 +216,32 @@ impl App {
         }
     }
 
-    fn poll(&mut self) {
+    fn poll(&mut self, ctx: &egui::Context) {
         self.editor.runner.poll();
         if std::mem::take(&mut self.editor.runner.changed) {
             self.reload();
         }
         let e = &mut self.editor;
+        let focused = ctx.input(|i| {
+            i.events
+                .iter()
+                .any(|e| matches!(e, egui::Event::WindowFocused(true)))
+        });
+        if focused {
+            e.map.refresh();
+        }
+        let first = !e.map.loaded;
+        if e.map.poll(ctx, &self.saved_policy) {
+            e.version = e
+                .map
+                .shown
+                .current
+                .as_ref()
+                .map_or(String::new(), |v| v.to_string());
+            if first && !e.releases {
+                e.open(e.map.shown.here);
+            }
+        }
         let yaml = serde_yaml::to_string(&self.policy).unwrap();
         if yaml != e.policy_yaml || e.rules.is_none() {
             e.rules = Some(Rules::parse(&yaml).map_err(|e| format!("{e:#}")));
@@ -307,7 +340,7 @@ fn tab(ui: &mut Ui, name: &str, here: bool, enabled: bool, bottom: f32) -> egui:
 
 impl eframe::App for App {
     fn ui(&mut self, ui: &mut Ui, _: &mut eframe::Frame) {
-        self.poll();
+        self.poll(&ui.ctx().clone());
         let all = ui.max_rect();
         let c = colors(ui);
         let (header, body) = all.split_top_bottom_at_y(all.top() + 56.);
@@ -315,6 +348,23 @@ impl eframe::App for App {
         match self.editor.section {
             Section::Rules => self.rules(ui, body),
             section => {
+                let mut body = body;
+                if section == Section::Route {
+                    let (top, rest) = body.split_top_bottom_at_y(body.top() + 218.);
+                    body = rest;
+                    let e = &mut self.editor;
+                    let view = map::View {
+                        snapshot: &e.map.shown,
+                        viewed: Some(e.stop),
+                        hotfix: e.map.shown.facts.hotfix,
+                        enabled: !e.busy(),
+                    };
+                    match map::show(ui, top, &view) {
+                        Some(map::Click::Stop(stop)) => e.open(stop),
+                        Some(map::Click::Breaking) => e.open(map::Stop::Release),
+                        None => {}
+                    }
+                }
                 let margin = egui::Margin::symmetric(28, 24);
                 theme::region(ui, "page", body, c.ground, margin, |ui| {
                     ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
@@ -323,11 +373,6 @@ impl eframe::App for App {
                         if section == Section::Commands {
                             return e.all_commands(ui);
                         }
-                        ui.horizontal(|ui| {
-                            theme::radio(ui, &mut e.releases, false, "Work");
-                            theme::radio(ui, &mut e.releases, true, "Releases");
-                        });
-                        gap(ui);
                         if e.releases {
                             e.release(ui, p);
                         } else {

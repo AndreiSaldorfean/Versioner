@@ -68,7 +68,7 @@ fn execute(args: &[String], stdin: &str) -> Result<(bool, String)> {
 }
 
 /// The checkout and staged content that a preview was reviewed against.
-fn state() -> String {
+pub(super) fn state() -> String {
     [
         &["rev-parse", "HEAD"][..],
         &["symbolic-ref", "--quiet", "HEAD"],

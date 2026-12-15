@@ -40,6 +40,13 @@ impl Dashboard {
     pub(super) fn show_policy(&mut self, p: &Policy) {
         self.checks = p.release.required_checks.join(", ");
     }
+    pub(super) fn open(&mut self, stop: map::Stop) {
+        self.step = Some(match stop {
+            map::Stop::ReleasePrs => Guided::Pull,
+            map::Stop::Tag => Guided::Tag,
+            _ => Guided::Start,
+        });
+    }
     pub(super) fn follow_repository(&mut self) {
         self.step = None;
     }

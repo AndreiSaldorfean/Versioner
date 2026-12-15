@@ -451,7 +451,7 @@ pub fn commit(r: &Rules, msg: Option<String>, dry_run: bool) -> Result<Value> {
 
 // A worktree may have started from a newer fetched tip without moving
 // the local base in a dirty checkout.
-fn target_tip(base: &str) -> Option<String> {
+pub(crate) fn target_tip(base: &str) -> Option<String> {
     let local = git(&["rev-parse", "--verify", &format!("refs/heads/{base}")]).ok();
     let remote = git(&[
         "rev-parse",

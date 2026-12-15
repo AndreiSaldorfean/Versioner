@@ -1,4 +1,5 @@
 //! Everyday work: start a branch, commit, open pull requests and sync.
+use super::map::{Change, Stop, parse_changes};
 use super::runner::Request;
 use super::*;
 
@@ -9,14 +10,6 @@ enum Tab {
     Commit,
     Pull,
     Sync,
-    Doctor,
-}
-
-#[derive(Debug, PartialEq)]
-struct Change {
-    staged: char,
-    unstaged: char,
-    path: String,
 }
 
 #[derive(Default)]
@@ -47,21 +40,6 @@ pub(super) struct Work {
     base: String,
     pr: String,
     tag: String,
-}
-
-fn parse_changes(status: &str) -> Vec<Change> {
-    status
-        .split('\0')
-        .filter_map(|entry| {
-            let mut chars = entry.chars();
-            let (staged, unstaged) = (chars.next()?, chars.next()?);
-            Some(Change {
-                staged,
-                unstaged,
-                path: entry.get(3..)?.to_owned(),
-            })
-        })
-        .collect()
 }
 
 fn option(args: &mut Vec<String>, name: &str, value: &str) {
@@ -106,6 +84,14 @@ fn choose<'a>(
 }
 
 impl Work {
+    pub fn open(&mut self, stop: Stop) {
+        self.tab = match stop {
+            Stop::Start => Tab::Start,
+            Stop::Commit => Tab::Commit,
+            Stop::Pull => Tab::Pull,
+            _ => Tab::Sync,
+        };
+    }
     pub fn refresh(&mut self) {
         self.loaded = false;
     }
@@ -308,7 +294,6 @@ impl Editor {
         let gitflow = p.workflow.as_ref().is_some_and(|w| w.gitflow);
         let tickets = p.workflow.as_ref().is_some_and(|w| w.tickets);
         let w = &mut self.work;
-        let first = w.branch.is_empty() && !w.loaded;
         let focused = ui.input(|i| {
             i.events
                 .iter()
@@ -316,17 +301,6 @@ impl Editor {
         });
         if !w.loaded || focused {
             w.load();
-            // Open the step that fits the checkout.
-            if first
-                && Rules::parse(&self.policy_yaml).is_ok_and(|r| r.check_branch(&w.branch).is_ok())
-                && w.branch != p.branch.main
-            {
-                w.tab = if w.changes.is_empty() {
-                    Tab::Pull
-                } else {
-                    Tab::Commit
-                };
-            }
         }
         ui.horizontal(|ui| {
             ui.label("On branch");
@@ -345,17 +319,6 @@ impl Editor {
                     colors(ui).feature
                 }),
             );
-        });
-        ui.horizontal_wrapped(|ui| {
-            for (tab, label) in [
-                (Tab::Start, "1  Start"),
-                (Tab::Commit, "2  Commit"),
-                (Tab::Pull, "3  Pull request"),
-                (Tab::Sync, "4  Sync"),
-                (Tab::Doctor, "Doctor"),
-            ] {
-                ui.selectable_value(&mut w.tab, tab, label);
-            }
         });
         if !w.error.is_empty() {
             ui.colored_label(colors(ui).hotfix, &w.error);
@@ -497,15 +460,6 @@ impl Editor {
                         .show(ui, "close", request, "Close issue", enabled);
                 }
             }
-            Tab::Doctor => {
-                ui.label("Check branches, policy and GitHub settings.");
-                let request = Request {
-                    preview: vec!["doctor".into()],
-                    ..Default::default()
-                };
-                self.runner
-                    .show(ui, "doctor", Some(request), "Run checks", enabled);
-            }
         }
     }
 }
@@ -573,15 +527,5 @@ mod tests {
         });
         output.textures_delta.clear();
         assert_eq!(value, "feat");
-    }
-
-    #[test]
-    fn status_entries_keep_their_paths() {
-        let changes = parse_changes(" M a b.txt\0MM src/é.rs\0?? new\0");
-        assert_eq!(changes.len(), 3);
-        assert_eq!(changes[0].path, "a b.txt");
-        assert_eq!((changes[1].staged, changes[1].unstaged), ('M', 'M'));
-        assert_eq!(changes[1].path, "src/é.rs");
-        assert!(parse_changes("").is_empty());
     }
 }

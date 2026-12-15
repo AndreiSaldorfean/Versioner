@@ -89,7 +89,7 @@ pub enum Body {
     Optional,
     Forbidden,
 }
-#[derive(Serialize, Deserialize, PartialEq, Eq, PartialOrd, Ord, Copy, Clone)]
+#[derive(Serialize, Deserialize, PartialEq, Eq, PartialOrd, Ord, Copy, Clone, Debug)]
 #[serde(rename_all = "lowercase")]
 pub enum Bump {
     None,
