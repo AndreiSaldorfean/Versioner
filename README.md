@@ -442,23 +442,29 @@ keeps the fixed routes and prompts for ticket enforcement.
 Run `versioner gui` in a repository with a valid versioner.yaml, or
 `cargo run --locked -- gui` here. Run `versioner init` first for a new repository.
 
-The workflow pages do what the CLI does:
+**Route** shows the repository as a live branch map. The map marks where you are,
+and each stop on it opens one step:
 
-- **Work** starts a branch, stages and commits files, opens pull requests,
-  syncs local branches and runs doctor.
-- **Releases** shows the next version and walks through `release start`,
-  `release pr` and `release tag`. Open it with `versioner gui --releases`.
-- **All commands** has a form for every other command and option, including
-  validation, readiness, candidates and manual tags.
+- **Start**, **Commit**, **Pull request** and **Sync** take a change from a new
+  branch to develop. Hotfixes follow the same stops and only offer patch changes.
+- **Start release**, **Release PRs** and **Tag** do what `release start`,
+  `release pr` and `release tag` do. `versioner gui --releases` opens there.
+- A diamond on develop marks a breaking change. Select it to see what users will
+  read about it and which commits have no upgrade note.
 
-Each action shows the CLI's preview first. Applying it checks the preview again
-and stops if the plan, commit or staged files changed. Save or discard policy
-edits before running commands. `init`, `configure` and `--interactive` prompts
-stay in the terminal.
+The right side shows what the step will do on this computer and on GitHub, with
+the same command for the terminal. Pressing the button checks the plan again and
+stops if the plan, commit or staged files changed. Save or discard rule changes
+before running anything.
 
-The settings pages edit versioner.yaml. Select nodes in Git workflow to edit the
-work pattern, integration branch and release branch. Commit rules pairs a sample
-header with per-type version bumps. The right pane previews the draft. Save policy
-validates it and asks before replacing the file. Saving reformats YAML and removes
+**Rules** edits versioner.yaml. It previews the draft, lists what differs from the
+saved file and validates it before saving. Saving reformats YAML and removes
 comments. Closing the window discards unsaved edits. Agent guide generates text to
 copy into AGENTS.md. Its options affect the generated text only.
+
+**Commands** has a searchable form for every other command and option, including
+validation, readiness, candidates and manual tags. `init`, `configure` and
+`--interactive` prompts stay in the terminal. **Check setup** runs doctor.
+
+The window follows the light or dark theme of your system. The button at the top
+right switches it.
