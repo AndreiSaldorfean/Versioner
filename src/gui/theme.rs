@@ -77,6 +77,9 @@ pub fn extrabold(size: f32) -> FontId {
 pub fn mono(size: f32) -> FontId {
     FontId::monospace(size)
 }
+pub fn mono_semibold(size: f32) -> FontId {
+    FontId::new(size, named("mono-semibold"))
+}
 
 fn fonts() -> FontDefinitions {
     let mut fonts = FontDefinitions::default();
@@ -247,12 +250,10 @@ pub fn card(ui: &Ui) -> Frame {
 pub fn title(ui: &mut Ui, text: &str) {
     ui.label(RichText::new(text).heading());
 }
-fn toggle(ui: &mut Ui, on: bool, text: &str, round: bool) -> egui::Response {
+fn toggle(ui: &mut Ui, on: bool, text: &str, round: bool, font: FontId) -> egui::Response {
     let c = colors(ui);
     let width = (ui.available_width() - 30.).max(40.);
-    let text_layout = ui
-        .painter()
-        .layout(text.to_owned(), regular(16.), c.ink, width);
+    let text_layout = ui.painter().layout(text.to_owned(), font, c.ink, width);
     let size = vec2(text_layout.size().x + 30., text_layout.size().y.max(28.));
     let (rect, response) = ui.allocate_exact_size(size, egui::Sense::click());
     let enabled = ui.is_enabled();
@@ -291,7 +292,13 @@ fn toggle(ui: &mut Ui, on: bool, text: &str, round: bool) -> egui::Response {
     response
 }
 pub fn check(ui: &mut Ui, on: &mut bool, text: &str) -> egui::Response {
-    let mut response = toggle(ui, *on, text, false);
+    check_font(ui, on, text, regular(16.))
+}
+pub fn check_path(ui: &mut Ui, on: &mut bool, path: &str) -> egui::Response {
+    check_font(ui, on, path, mono(15.))
+}
+fn check_font(ui: &mut Ui, on: &mut bool, text: &str, font: FontId) -> egui::Response {
+    let mut response = toggle(ui, *on, text, false, font);
     if response.clicked() {
         *on = !*on;
         response.mark_changed();
@@ -299,7 +306,7 @@ pub fn check(ui: &mut Ui, on: &mut bool, text: &str) -> egui::Response {
     response
 }
 pub fn radio<T: PartialEq>(ui: &mut Ui, value: &mut T, this: T, text: &str) -> egui::Response {
-    let mut response = toggle(ui, *value == this, text, true);
+    let mut response = toggle(ui, *value == this, text, true, regular(16.));
     if response.clicked() && *value != this {
         *value = this;
         response.mark_changed();

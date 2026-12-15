@@ -340,9 +340,6 @@ impl Loader {
     pub fn staging(&self) -> bool {
         self.staging || !self.jobs.is_empty()
     }
-    pub fn busy(&self) -> bool {
-        self.wanted || self.pending.is_some()
-    }
     /// Whether a new snapshot arrived.
     pub fn poll(&mut self, ctx: &egui::Context, yaml: &str) -> bool {
         let arrived = match self.pending.as_ref().map(|rx| rx.try_recv()) {

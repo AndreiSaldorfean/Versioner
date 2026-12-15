@@ -178,6 +178,7 @@ impl App {
             },
         );
         self.change_bar(ui, bar, &list);
+        theme::focus_ring(ui, &[side, content, bar]);
         self.view_yaml(ui);
     }
 
