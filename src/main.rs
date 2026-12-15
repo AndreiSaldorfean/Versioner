@@ -500,7 +500,13 @@ fn run(action: Action, json_output: bool) -> Result<Value> {
                 return Ok(json!({"valid":true,"merge":true}));
             }
             check_branch(&r, &branch)?;
-            let msg = io::read_to_string(io::stdin())?;
+            // Read the file itself. A custom hook may leave stdin open.
+            let stripped = Command::new("git")
+                .args(["stripspace", "--strip-comments"])
+                .stdin(fs::File::open(&file).context("cannot read commit message file")?)
+                .output()?;
+            ensure!(stripped.status.success(), "git stripspace failed");
+            let msg = String::from_utf8(stripped.stdout)?;
             let updated = github::message(&r, &branch, &msg)?;
             if updated != msg.trim_end() {
                 fs::write(file, format!("{updated}\n"))?;
