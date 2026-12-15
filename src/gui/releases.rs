@@ -1,14 +1,39 @@
 use super::*;
 use policy::Strategy;
+use runner::Request;
 
 #[derive(Default)]
 pub(super) struct Dashboard {
     checks: String,
-    issue: String,
     view: View,
     snapshot: String,
     approving: bool,
-    remote: bool,
+    /// The guided step to show. None follows the repository.
+    step: Option<Guided>,
+    description: String,
+    milestone: String,
+    bump_cargo: bool,
+    base: String,
+    allow_build: bool,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Guided {
+    Start,
+    Pull,
+    Tag,
+}
+
+/// The guided step that fits the repository state in a readiness report.
+fn guided_step(info: &Value, main: &str) -> Guided {
+    let checkout = info["checkout"].as_str().unwrap_or_default();
+    if !info["pending_release"].is_null() || (info["branch"] == main && info["tag"].is_string()) {
+        Guided::Tag
+    } else if checkout.starts_with("release/") {
+        Guided::Pull
+    } else {
+        Guided::Start
+    }
 }
 impl Dashboard {
     pub(super) fn new(p: &Policy) -> Self {
@@ -16,6 +41,12 @@ impl Dashboard {
             checks: p.release.required_checks.join(", "),
             ..Default::default()
         }
+    }
+    pub(super) fn show_policy(&mut self, p: &Policy) {
+        self.checks = p.release.required_checks.join(", ");
+    }
+    pub(super) fn follow_repository(&mut self) {
+        self.step = None;
     }
 }
 
@@ -51,7 +82,7 @@ fn next_step(flow: bool, main: &str, branch: &str, checkout: &str, ready: bool) 
         || checkout.starts_with("release/")
     {
         format!(
-            "Merge the release or hotfix into {main} and develop using merge commits. Then check out {main} and refresh."
+            "Merge the release or hotfix into {main} and develop using merge commits. Then use Tag and publish."
         )
     } else {
         "Merge this work into develop first. Select Develop to see what can ship.".into()
@@ -85,7 +116,7 @@ fn inspect_dashboard(r: &Rules, view: View) -> Result<Value> {
             && preview["tag"].is_string()
         {
             report["guide"] = json!(format!(
-                "{} is waiting on {main}. Check out {main}, select Next step and refresh to review the tag.",
+                "{} is waiting on {main}. Use Tag and publish below.",
                 preview["tag"].as_str().unwrap()
             ));
         } else if let Some(existing) = git(&[
@@ -100,7 +131,7 @@ fn inspect_dashboard(r: &Rules, view: View) -> Result<Value> {
                 .is_some_and(|c| &c["description"] == version)
         }) {
             report["guide"] = json!(format!(
-                "Branch {existing} already exists. Review it and merge into {main} and develop, then check out {main} and refresh."
+                "Branch {existing} already exists. Check it out and open its pull requests, or merge them and use Tag and publish."
             ));
         }
     }
@@ -127,7 +158,7 @@ fn inspect_dashboard(r: &Rules, view: View) -> Result<Value> {
 }
 
 impl Dashboard {
-    fn settings(&mut self, ui: &mut Ui, p: &mut Policy) {
+    pub(super) fn settings(&mut self, ui: &mut Ui, p: &mut Policy) {
         let config = &mut p.release;
         ui.spacing_mut().item_spacing.y = 6.;
         ui.colored_label(MINT, "Release timing");
@@ -183,7 +214,7 @@ impl Editor {
     pub(super) fn release(&mut self, ui: &mut Ui, p: &mut Policy) {
         ui.spacing_mut().item_spacing.y = 7.;
         let flow = p.workflow.as_ref().is_some_and(|w| w.gitflow);
-        let tickets = p.workflow.as_ref().is_some_and(|w| w.tickets);
+        let enabled = self.ready(ui);
         let main = &p.branch.main;
         let d = &mut self.dashboard;
         let previous = d.view;
@@ -194,37 +225,135 @@ impl Editor {
                     ui.selectable_value(&mut d.view, View::Develop, "Develop");
                     ui.selectable_value(&mut d.view, View::Current, "Current branch");
                 }
-                ui.add_enabled(self.pending.is_none(), Button::new("Refresh"))
-                    .clicked()
+                ui.add_enabled(
+                    self.pending.is_none() && !self.runner.busy(),
+                    Button::new("Refresh"),
+                )
+                .clicked()
             })
             .inner;
-        ui.label(if flow {
-            format!(
-                "1. Prepare on develop     2. Merge into {main} and develop     3. Tag on {main}"
-            )
-        } else {
-            format!("Create release tags on {main}.")
-        });
-        self.release_review(
-            ui,
-            p,
-            refresh || previous != self.dashboard.view,
-            flow,
-            tickets,
-        );
-        ui.add_space(6.);
-        ui.separator();
-        self.dashboard.settings(ui, p);
+        if !flow {
+            ui.label(format!("Create release tags on {main}."));
+        }
+        self.release_review(ui, p, refresh || previous != self.dashboard.view, flow);
+        if flow {
+            ui.add_space(6.);
+            ui.separator();
+            self.guided(ui, p, enabled);
+        }
     }
 
-    fn release_review(
-        &mut self,
-        ui: &mut Ui,
-        p: &Policy,
-        refresh: bool,
-        flow: bool,
-        tickets: bool,
-    ) {
+    fn guided(&mut self, ui: &mut Ui, p: &Policy, enabled: bool) {
+        let main = &p.branch.main;
+        let suggested = serde_json::from_str::<Value>(&self.output)
+            .map_or(Guided::Start, |info| guided_step(&info, main));
+        // Keep a result visible even when it moved the repository a step on.
+        let shown = [
+            (Guided::Start, "release start"),
+            (Guided::Pull, "release pr"),
+            (Guided::Tag, "release tag"),
+        ]
+        .into_iter()
+        .find(|(_, place)| self.runner.showing(place))
+        .map(|(step, _)| step);
+        let d = &mut self.dashboard;
+        let mut step = d.step.or(shown).unwrap_or(suggested);
+        ui.horizontal_wrapped(|ui| {
+            for (value, label) in [
+                (Guided::Start, "1  Start release"),
+                (Guided::Pull, "2  Open pull requests"),
+                (Guided::Tag, "3  Tag and publish"),
+            ] {
+                if ui.selectable_value(&mut step, value, label).clicked() {
+                    d.step = Some(value);
+                }
+            }
+        });
+        let mut args = vec!["release".to_owned()];
+        let describe = |args: &mut Vec<String>, text: &str| {
+            if !text.trim().is_empty() {
+                args.push(format!("--description={}", text.trim()));
+            }
+        };
+        match step {
+            Guided::Start => {
+                ui.label("Create the release branch and record the release notes in CHANGELOG.md.");
+                field(ui, "Description (optional)", &mut d.description);
+                args.push("start".into());
+                describe(&mut args, &d.description);
+                let mut valid = true;
+                if p.workflow.as_ref().is_some_and(|w| w.tickets) {
+                    valid = work::optional_number(
+                        ui,
+                        "Milestone for the release issue (optional)",
+                        &mut d.milestone,
+                    );
+                    if !d.milestone.trim().is_empty() {
+                        args.push(format!("--milestone={}", d.milestone.trim()));
+                    }
+                }
+                ui.checkbox(
+                    &mut d.bump_cargo,
+                    "Also set the new version in Cargo.toml and Cargo.lock",
+                );
+                if d.bump_cargo {
+                    args.push("--bump-cargo".into());
+                }
+                let request = valid.then(|| Request::guided(args));
+                self.runner
+                    .show(ui, "release start", request, "Start release", enabled);
+            }
+            Guided::Pull => {
+                ui.label(format!(
+                    "Run this on the release branch. It pushes the branch and opens pull requests into {main} and develop."
+                ));
+                field(ui, "Replace the description (optional)", &mut d.description);
+                field(ui, "Only this target branch (optional)", &mut d.base);
+                args.push("pr".into());
+                describe(&mut args, &d.description);
+                if !d.base.trim().is_empty() {
+                    args.push(format!("--base={}", d.base.trim()));
+                }
+                self.runner.show(
+                    ui,
+                    "release pr",
+                    Some(Request::guided(args)),
+                    "Push and open",
+                    enabled,
+                );
+                ui.small("Merge both on GitHub with merge commits. Keep the branch until the release is tagged.");
+            }
+            Guided::Tag => {
+                ui.label(format!(
+                    "Tag the merged release or hotfix on {main}, push the tag and publish the GitHub Release."
+                ));
+                args.push("tag".into());
+                let mut request = Request::guided(args);
+                if p.release
+                    .assets
+                    .as_ref()
+                    .is_some_and(|a| !a.build.is_empty() || !a.check.is_empty())
+                {
+                    ui.checkbox(
+                        &mut d.allow_build,
+                        "I reviewed the tagged build and check commands and trust them",
+                    );
+                    if d.allow_build {
+                        request.apply.push("--allow-build".into());
+                    }
+                }
+                self.runner.show(
+                    ui,
+                    "release tag",
+                    Some(request),
+                    "Tag, push and publish",
+                    enabled,
+                );
+            }
+        }
+    }
+
+    fn release_review(&mut self, ui: &mut Ui, p: &Policy, refresh: bool, flow: bool) {
         let d = &mut self.dashboard;
         let view = d.view;
         let yaml = serde_yaml::to_string(p).unwrap();
@@ -261,6 +390,15 @@ impl Editor {
             }
             return;
         };
+        if let Some(message) = info["pending_release"]["message"].as_str() {
+            // This report has no version plan. The merged release comes first.
+            panel().show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                ui.colored_label(C::LIGHT_YELLOW, "A merged release is waiting for its tag");
+                ui.label(message);
+            });
+            return;
+        }
         let ready = info["ready"] == true;
         let head = info["head"].as_str().unwrap();
         let idle = info["tag"].is_null() && info["blockers"] == json!(["No version bump pending"]);
@@ -297,7 +435,7 @@ impl Editor {
                     } else {
                         match step {
                             Step::Tag => "Ready to tag",
-                            Step::Prepare => "Ready to prepare",
+                            Step::Prepare => "Ready to start",
                             Step::Guide(_) => "Preview only",
                         }
                     },
@@ -382,7 +520,7 @@ impl Editor {
                 }
             });
         });
-        if step == Step::Tag {
+        if step == Step::Tag && !flow {
             ui.label(
                 "Create a local Git tag. Packaging and GitHub publication are separate steps.",
             );
@@ -407,85 +545,6 @@ impl Editor {
                             ""
                         };
                         Ok(format!("Created local tag {tag}.{next}"))
-                    });
-                    return;
-                } else if ui.button("Cancel").clicked() {
-                    d.approving = false;
-                }
-            }
-        }
-        if step == Step::Prepare {
-            ui.label(
-                "Preparation creates a release branch. Tagging and publishing are separate steps.",
-            );
-            if tickets {
-                let previous = d.issue.clone();
-                field(ui, "Release tracking issue number", &mut d.issue);
-                if previous != d.issue {
-                    d.approving = false;
-                }
-            }
-            if p.github.as_ref().is_some_and(|g| g.link_branches) {
-                if ui
-                    .checkbox(&mut d.remote, "Also create a linked branch on GitHub")
-                    .changed()
-                {
-                    d.approving = false;
-                }
-            } else {
-                d.remote = false;
-            }
-
-            let issue = if tickets {
-                d.issue.parse::<u64>().ok().filter(|n| *n > 0)
-            } else {
-                None
-            };
-            if tickets && issue.is_none() {
-                ui.colored_label(
-                    C::LIGHT_YELLOW,
-                    "Enter the open release issue number to continue.",
-                );
-                return;
-            }
-            if !d.approving
-                && ui
-                    .add(primary(&format!("Prepare release {tag}…")))
-                    .clicked()
-            {
-                d.approving = true;
-            }
-            if d.approving {
-                let remote = d.remote;
-                let location = if remote {
-                    "locally and on GitHub"
-                } else {
-                    "locally"
-                };
-                ui.label(format!(
-                    "Create and switch to the release branch for {tag} {location}?"
-                ));
-                ui.monospace(head);
-                if ui
-                    .add(primary(if remote {
-                        "Confirm GitHub and local branch"
-                    } else {
-                        "Confirm local branch"
-                    }))
-                    .clicked()
-                {
-                    let head = head.to_owned();
-                    let tag = tag.to_owned();
-                    d.approving = false;
-                    let reviewed_checkout = checkout.to_owned();
-                    self.run(ui.ctx().clone(), move || {
-                        ensure!(current()?==reviewed_checkout,"Checked-out branch changed. Refresh before preparing.");
-                        let saved = reviewed_policy(&yaml)?;
-                        let created = readiness::prepare(&saved, &tag, &head, issue, remote)?;
-                        Ok(format!(
-                            "Switched to {}. Merge into {} and develop using merge commits, then check out {} and refresh.",
-                            created["branch"].as_str().unwrap(),saved.policy.branch.main,saved.policy.branch.main
-                        ))
                     });
                 } else if ui.button("Cancel").clicked() {
                     d.approving = false;
@@ -554,4 +613,35 @@ fn release_action_follows_the_reviewed_branch() {
             Step::Guide(_)
         ));
     }
+}
+
+#[test]
+fn guided_step_follows_the_repository() {
+    let step = |info: Value| guided_step(&info, "main");
+    let develop = json!({"branch":"develop","checkout":"develop","tag":"v1.0.0"});
+    assert_eq!(step(develop), Guided::Start);
+    let release = json!({"branch":"release/1.0.0","checkout":"release/1.0.0","tag":"v1.0.0"});
+    assert_eq!(step(release), Guided::Pull);
+    let merged = json!({"branch":"main","checkout":"main","tag":"v1.0.0"});
+    assert_eq!(step(merged), Guided::Tag);
+    let pending = json!({"branch":"develop","checkout":"release/1.0.0","tag":null,"pending_release":{"message":"Untagged"}});
+    assert_eq!(step(pending), Guided::Tag);
+}
+
+// readiness leaves out the version plan while a merged release has no tag.
+#[test]
+fn pending_release_report_is_shown() -> Result<()> {
+    let mut p = Rules::parse(include_str!("../default.yaml"))?.policy;
+    let mut editor = Editor {
+        dashboard: Dashboard::new(&p),
+        ..Default::default()
+    };
+    editor.dashboard.snapshot = format!("Auto {}", serde_yaml::to_string(&p)?);
+    editor.output = json!({"branch":"develop","head":"a".repeat(40),"ready":false,"pending_release":{"tag":"v1.0.0","message":"Release v1.0.0 is untagged"},
+        "blockers":["Release v1.0.0 is untagged"],"warnings":[],"tag":null,"next":null,"commits":[],"changelog":"","created":false,"checkout":"develop"}).to_string();
+    let ctx = egui::Context::default();
+    let mut output = ctx.run_ui(Default::default(), |ui| editor.release(ui, &mut p));
+    output.textures_delta.clear();
+    assert!(editor.pending.is_none());
+    Ok(())
 }

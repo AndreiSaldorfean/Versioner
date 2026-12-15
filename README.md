@@ -278,7 +278,7 @@ assets run build or check commands, review them and explicitly add
 1. Review the report, including the full head, proposed tag, changes and
    blockers. A blocked report is still a successful query. Agents must
    inspect `ready`. Get explicit approval for that head and tag.
-2. Select **Prepare release** and confirm, or use the following command.
+2. Use **Start release** in the desktop app, which also records the changelog, or the following command.
    Omit `--issue` if tickets are disabled.
 
    ```sh
@@ -437,18 +437,28 @@ or run `versioner init --guided` in a new project for custom integration
 branches and merge methods. With Gitflow enabled, `versioner configure`
 keeps the fixed routes and prompts for ticket enforcement.
 
-## Desktop editor
+## Desktop app
 
-Run `cargo run --locked -- gui` here or `versioner gui` in a repository with
-a valid versioner.yaml. Run `versioner init` first for a new repository.
+Run `versioner gui` in a repository with a valid versioner.yaml, or
+`cargo run --locked -- gui` here. Run `versioner init` first for a new repository.
 
-Select nodes in Git workflow to edit the work pattern, integration branch
-and release branch. Commit rules pairs a sample header with per-type version
-bumps. The right pane previews the draft. Save policy validates it and asks
-before replacing the file. Saving reformats YAML and removes comments.
-Closing the window discards unsaved edits.
+The workflow pages do what the CLI does:
 
-GitHub issues uses the current authenticated gh repository. Load open issues
-on demand or review a draft before posting. The Develop release view refreshes from origin
-without creating a release. Agent guide generates text to copy into AGENTS.md. Its options
-affect the generated text only.
+- **Work** starts a branch, stages and commits files, opens pull requests,
+  syncs local branches and runs doctor.
+- **Releases** shows the next version and walks through `release start`,
+  `release pr` and `release tag`. Open it with `versioner gui --releases`.
+- **All commands** has a form for every other command and option, including
+  validation, readiness, candidates and manual tags.
+
+Each action shows the CLI's preview first. Applying it checks the preview again
+and stops if the plan, commit or staged files changed. Save or discard policy
+edits before running commands. `init`, `configure` and `--interactive` prompts
+stay in the terminal.
+
+The settings pages edit versioner.yaml. Select nodes in Git workflow to edit the
+work pattern, integration branch and release branch. Commit rules pairs a sample
+header with per-type version bumps. The right pane previews the draft. Save policy
+validates it and asks before replacing the file. Saving reformats YAML and removes
+comments. Closing the window discards unsaved edits. Agent guide generates text to
+copy into AGENTS.md. Its options affect the generated text only.

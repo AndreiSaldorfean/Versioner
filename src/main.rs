@@ -112,7 +112,7 @@ enum Action {
         #[arg(long)]
         apply: bool,
     },
-    /// Open the desktop policy editor
+    /// Open the desktop app to work, release and edit the policy
     #[command(display_order = 8)]
     Gui {
         /// Open the release dashboard directly
