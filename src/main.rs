@@ -268,8 +268,23 @@ fn preview(r: &Rules, publish: Option<(String, String)>) -> Result<Value> {
     preview_at(r, publish, git(&["rev-parse", "HEAD"])?)
 }
 fn preview_at(r: &Rules, publish: Option<(String, String)>, head: String) -> Result<Value> {
-    let main_ref = format!("refs/heads/{}", r.policy.branch.main);
-    preview_with_main(r, publish, head, &main_ref)
+    preview_with_main(r, publish, head, &production_ref(r)?)
+}
+/// The production branch to read release tags from. Fresh clones and CI may
+/// only have origin's copy, and a local copy may be behind it.
+fn production_ref(r: &Rules) -> Result<String> {
+    let main = &r.policy.branch.main;
+    let local = format!("refs/heads/{main}");
+    let remote = format!("refs/remotes/origin/{main}");
+    let exists = |name: &str| git(&["rev-parse", "--verify", "--quiet", name]).is_ok();
+    Ok(match (exists(&local), exists(&remote)) {
+        (true, true) if git(&["merge-base", "--is-ancestor", &local, &remote]).is_ok() => remote,
+        (false, true) => remote,
+        (false, false) if r.gitflow() => anyhow::bail!(
+            "Branch {main} not found locally or on origin. Release tags are read from it. Run git fetch --tags origin +{local}:{remote}"
+        ),
+        _ => local,
+    })
 }
 fn preview_with_main(
     r: &Rules,

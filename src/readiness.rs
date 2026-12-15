@@ -187,7 +187,7 @@ pub fn inspect(r: &Rules, here: bool) -> Result<Value> {
     } else {
         git(&["rev-parse", "--verify", &format!("refs/heads/{branch}")])?
     };
-    let mut production = format!("refs/heads/{}", r.policy.branch.main);
+    let mut production = production_ref(r)?;
     if r.gitflow() && branch == "develop" {
         if !here && git(&["remote"])?.lines().any(|name| name == "origin") {
             let remote = format!("refs/remotes/origin/{}", r.policy.branch.main);
