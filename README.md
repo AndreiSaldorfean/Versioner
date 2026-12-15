@@ -44,6 +44,9 @@ Versioner compares regenerated notes with the release issue on retries.
 `.cliffignore` and `GIT_CLIFF_*` variables are not applied; if git-cliff ever
 selects different commits, the release stops.
 
+The text of each `BREAKING CHANGE:` footer appears below its commit. A custom
+template can read it as the list `commit.extra.breaking`.
+
 ## Everyday commands
 
 Run `versioner --help` for the common workflows and `versioner --help-all`

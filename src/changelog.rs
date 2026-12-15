@@ -18,7 +18,12 @@ body = """
 {% for commit in commits %}
 - {% if commit.scope %}**{{ commit.scope }}:** {% endif %}{{ commit.message | upper_first }}\
 {% for footer in commit.footers | default(value=[]) %}{% if footer.token == "Refs" %} #{{ footer.value }}{% endif %}{% endfor %} \
-({{ commit.id | truncate(length=8, end="") }})
+({{ commit.id | truncate(length=8, end="") }})\
+{% if commit.extra.breaking %}{% for text in commit.extra.breaking %}\
+{% set list = text is starting_with("- ") or text is starting_with("* ") %}\
+{% for line in text | split(pat="\n") %}
+{% if list %}  {% elif loop.first %}  - {% else %}    {% endif %}{{ line }}\
+{% endfor %}{% endfor %}{% endif %}
 {%- endfor %}
 {% endfor %}
 """
@@ -134,7 +139,7 @@ pub fn render(
         &[&base[..], &["--tag", tag, "--context", &range]].concat(),
         None,
     )?;
-    let releases: Vec<Value> =
+    let mut releases: Vec<Value> =
         serde_json::from_str(&context).context("unexpected git-cliff context")?;
     let rendered: BTreeSet<&str> = releases
         .iter()
@@ -146,6 +151,16 @@ pub fn render(
         releases.len() == 1 && rendered == expected,
         "git-cliff selected different commits than Versioner. Check .cliffignore and cliff.toml"
     );
+    // Tell readers what breaks. Templates see it as commit.extra.breaking.
+    for commit in releases[0]["commits"].as_array_mut().into_iter().flatten() {
+        let id = commit["id"].as_str().context("missing commit ID")?;
+        let mut breaking = policy::breaking_notes(&git(&["show", "-s", "--format=%B", id])?);
+        breaking.retain(|text| !text.is_empty());
+        if !breaking.is_empty() {
+            commit["extra"] = json!({"breaking":breaking});
+        }
+    }
+    let context = serde_json::to_string(&releases)?;
     let notes = cliff(
         &[&base[..], &["--from-context", "-", "--strip", "all"]].concat(),
         Some(&context),
