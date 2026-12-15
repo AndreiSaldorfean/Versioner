@@ -25,7 +25,7 @@ release:
   initial: 0.1.1
   tag_format: "v{version}"
   changelog: true
-  start_after: 94628e7286ada5557c6099f91010c23dfc23813d
+  start_after: b4780173bfeeaa2fca998d50ea483131c51b2971
 workflow:
   gitflow: true
   integration: develop
